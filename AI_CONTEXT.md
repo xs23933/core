@@ -30,3 +30,5 @@
 实现与文档冲突时先读当前实现、测试，再同步文档，不猜测 API。
 
 NSQ 有限自动处理且不丢消息使用 `NSQConsumerConfig.MaxDeliveryAttempts`；超限暂停整个消费者并保留原消息，见 [NSQ](skills/core-nsq.md#有限自动投递与原消息保留)。
+
+专项授权后可经私有运维入口使用 `NSQConsumer.RecoverDelivery` 有限恢复原 handler；调用方验证当前进程代次及订阅范围，预算/截止到期继续暂停，同键不充值，不改原消息次数。

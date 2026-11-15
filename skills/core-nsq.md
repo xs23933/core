@@ -310,4 +310,10 @@ ShutdownWithTimeout 只限制调用等待，不强杀 handler；不响应取消�
 
 暂停实例仍可能保持 NSQ 连接，不能只用 `client_count=0` 判断消费健康；应对 `DeliveryState().Paused` 独立告警。broker 的原消息次数是否跨重启保留以实际 NSQ 版本及持久化事实为准，本机制不承诺 broker 故障后的全生命周期精确预算。
 
+### 专项授权的有限恢复
+
+`consumer.RecoverDelivery(commandKey, budget, deadline)` 仅供已验证的私有运维入口使用；调用方必须校验当前进程代次及精确 topic/channel。仅已启动且暂停的有界消费者可接受授权，每次1至1000000次原 handler 准入、最长15分钟，每消费者当前进程最多128个不同授权。默认行为、原 MaxDeliveryAttempts 与 broker Attempts 不变；恢复调用原 handler，成功、重复和失败都在准入前扣额度，不复制业务流程。到预算或截止即 RDY0，额外在途仅 REQ，已准入处理可完成。原并发及在途配置不增加。
+
+同键同预算/绝对截止时间返回原授权状态，不补额度；同键换正文冲突，尚有活动授权时拒绝新键，禁止自动续期。运维须留存命令及实际状态，重启后必须以新代次重新确认，不可重放旧代次授权。`DeliveryState().Recovery` 提供当前窗口预算、已用数与截止，原 paused/健康异常保留，窗口结束不自动转正常；缺失记录不能因恢复而FIN。源 Outbox 的独立预算不会被此 API 解除。
+
 `app.NSQDeliveryPaused()` 只读取本应用消费者的内存暂停状态。内置 `/health` 在暂停时返回 503；`monitor.StatsHandler` 同样返回 503 并附带 `nsq_delivery_paused:true`，正常响应保持原格式。可复用服务不可用告警，不能仅依赖 NSQ 连接数判断健康。

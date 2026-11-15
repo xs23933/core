@@ -221,6 +221,9 @@ type NSQConsumer struct {
 	stopped        bool
 	deliveryPaused bool
 	pausedAttempts uint16
+	recoveries     map[string]*NSQDeliveryRecovery
+	recovery       *NSQDeliveryRecovery
+	recoveryTimer  *time.Timer
 	active         sync.WaitGroup
 	owner          *applicationResources
 }
@@ -406,7 +409,13 @@ func (nc *NSQConsumer) beginStart(handler NSQHandlerFunc) error {
 			nc.lifecycleMu.Unlock()
 			return errors.New("nsq consumer is stopping")
 		}
-		if nc.deliveryPaused || (nc.config.MaxDeliveryAttempts > 0 && msg.Attempts > nc.config.MaxDeliveryAttempts) {
+		recovering := nc.recovery != nil && nc.recovery.Active && time.Now().Before(nc.recovery.Deadline)
+		if recovering {
+			nc.recovery.Used++
+			if nc.recovery.Used == nc.recovery.Budget {
+				nc.pauseRecoveryLocked()
+			}
+		} else if nc.deliveryPaused || (nc.config.MaxDeliveryAttempts > 0 && msg.Attempts > nc.config.MaxDeliveryAttempts) {
 			if !nc.deliveryPaused {
 				nc.deliveryPaused = true
 				nc.pausedAttempts = msg.Attempts
@@ -432,6 +441,7 @@ func (nc *NSQConsumer) Stop() {
 	nc.stopOnce.Do(func() {
 		nc.lifecycleMu.Lock()
 		nc.stopped = true
+		nc.pauseRecoveryLocked()
 		if !nc.started {
 			// go-nsq only closes StopChan when at least one handler loop exits.
 			nc.consumer.AddHandler(nsq.HandlerFunc(func(*nsq.Message) error { return errors.New("nsq consumer is stopped") }))
@@ -464,18 +474,24 @@ func (nc *NSQConsumer) ChangeMaxInFlight(maxInFlight int) {
 
 // NSQDeliveryState 提供不含消息正文的投递暂停观测。
 type NSQDeliveryState struct {
-	Topic    string `json:"topic"`
-	Channel  string `json:"channel"`
-	Paused   bool   `json:"paused"`
-	Attempts uint16 `json:"attempts"`
-	Limit    uint16 `json:"limit"`
+	Topic    string               `json:"topic"`
+	Channel  string               `json:"channel"`
+	Paused   bool                 `json:"paused"`
+	Attempts uint16               `json:"attempts"`
+	Limit    uint16               `json:"limit"`
+	Recovery *NSQDeliveryRecovery `json:"recovery,omitempty"`
 }
 
 // DeliveryState 返回投递预算与暂停原因，供健康检查和告警读取。
 func (nc *NSQConsumer) DeliveryState() NSQDeliveryState {
 	nc.lifecycleMu.Lock()
 	defer nc.lifecycleMu.Unlock()
-	return NSQDeliveryState{Topic: nc.config.Topic, Channel: nc.config.Channel, Paused: nc.deliveryPaused, Attempts: nc.pausedAttempts, Limit: nc.config.MaxDeliveryAttempts}
+	state := NSQDeliveryState{Topic: nc.config.Topic, Channel: nc.config.Channel, Paused: nc.deliveryPaused, Attempts: nc.pausedAttempts, Limit: nc.config.MaxDeliveryAttempts}
+	if nc.recovery != nil {
+		grant := *nc.recovery
+		state.Recovery = &grant
+	}
+	return state
 }
 
 // DeliveryPaused 表示本消费者因投递次数耗尽而暂停；原消息仍保留在 broker。

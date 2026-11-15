@@ -3127,6 +3127,8 @@ Gateway 可使用 Go 标准库首次自动创建私有 CA，后端自动申请�
 
 需要有限自动处理且保留原消息时，显式设置 `NSQConsumerConfig.MaxDeliveryAttempts`：超限在业务 handler 前原消息 REQ 并暂停本消费者，`DeliveryPaused()` 可检查状态；不 FIN、不清队列，重启不重置 broker Attempts，恢复边界见 [NSQ 说明](skills/core-nsq.md#有限自动投递与原消息保留)。
 
+专项授权后，已验证当前进程代次和订阅范围的私有运维入口可调用 `RecoverDelivery(commandKey, budget, deadline)`，有限次数/时间内继续原 handler；同键不充值，到界继续暂停，不改原消息 Attempts 或正常投递上限，详见同页恢复合同。
+
 `NSQConsumerConfig.DisableMaxAttempts=true` 显式关闭 go-nsq 的次数耗尽自动 FIN，将其 `MaxAttempts` 设为 0。默认 false 保持旧行为：未指定或 0 的 `MaxAttempts` 使用 5；正值为有限次数。金融 Outbox/Inbox 等要求故障恢复的消费者应显式启用此项，避免在调用业务 Handler 之前因次数耗尽丢失重试。
 
 该选项不改变 Handler 语义：nil 仍 FIN，error 仍 REQ。只有业务已持久化完成或持久化隔离处理后才能返回 nil；仍在处理的 Inbox 锁、取消、超时和暂态故障须返回 error。格式错误的 poison 消息也不能只靠次数耗尽丢弃，调用方须选择持久隔离及诊断或继续有界退避重试。此项不提供 DLQ、持久化 Inbox 或业务幂等；父 context 和原命令键恢复仍由调用方负责。
