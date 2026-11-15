@@ -3125,6 +3125,8 @@ Gateway 可使用 Go 标准库首次自动创建私有 CA，后端自动申请�
 
 ## NSQ 持久化业务重试策略
 
+需要有限自动处理且保留原消息时，显式设置 `NSQConsumerConfig.MaxDeliveryAttempts`：超限在业务 handler 前原消息 REQ 并暂停本消费者，`DeliveryPaused()` 可检查状态；不 FIN、不清队列，重启不重置 broker Attempts，恢复边界见 [NSQ 说明](skills/core-nsq.md#有限自动投递与原消息保留)。
+
 `NSQConsumerConfig.DisableMaxAttempts=true` 显式关闭 go-nsq 的次数耗尽自动 FIN，将其 `MaxAttempts` 设为 0。默认 false 保持旧行为：未指定或 0 的 `MaxAttempts` 使用 5；正值为有限次数。金融 Outbox/Inbox 等要求故障恢复的消费者应显式启用此项，避免在调用业务 Handler 之前因次数耗尽丢失重试。
 
 该选项不改变 Handler 语义：nil 仍 FIN，error 仍 REQ。只有业务已持久化完成或持久化隔离处理后才能返回 nil；仍在处理的 Inbox 锁、取消、超时和暂态故障须返回 error。格式错误的 poison 消息也不能只靠次数耗尽丢弃，调用方须选择持久隔离及诊断或继续有界退避重试。此项不提供 DLQ、持久化 Inbox 或业务幂等；父 context 和原命令键恢复仍由调用方负责。
@@ -3302,3 +3304,5 @@ Gateway 初始化只执行一次；Close 与任务接纳、请求回退注册共
 HTTP/3 回调以同一应用锁检查关闭状态并发布 server 所有权；Shutdown/强制关闭读取受锁保护的快照。迟到回调不发布新 server，并关闭传入的 UDP listener；已经发布的 server 会被正常排空或强制关闭。该规则不增加公开 API 或改变默认无限并发配置。
 
 启用 `workload.enabled` 的 Gateway HTTP 反代只接受 `https://` 实例，并按 route.service_name 验证工作负载身份；身份不可用时拒绝受理，不回退明文。内部 HTTP listener/client 使用 `WorkloadServerTLSConfig()` / `WorkloadClientTLSConfig(target)` 复用动态证书；调用方须显式用 `tls.NewListener` 启用内部TLS，并保留应用授权。Gateway 公共浏览器 listener 不要求工作负载客户端证书，详见 [工作负载说明](workload/README.md)。
+
+`app.NSQDeliveryPaused()` 只读取本应用消费者的内存暂停状态。内置 `/health` 在暂停时返回 503；`monitor.StatsHandler` 同样返回 503 并附带 `nsq_delivery_paused:true`，正常响应保持原格式。可复用服务不可用告警，不能仅依赖 NSQ 连接数判断健康。

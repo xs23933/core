@@ -146,6 +146,13 @@ func Snapshot() Stats {
 func StatsHandler() core.HandlerFunc {
 	return func(c core.Ctx) error {
 		s := defaultCollector.stats.Load().(*Stats)
+		if c.Core().NSQDeliveryPaused() {
+			c.Status(core.StatusServiceUnavailable)
+			return c.JSON(struct {
+				*Stats
+				NSQDeliveryPaused bool `json:"nsq_delivery_paused"`
+			}{Stats: s, NSQDeliveryPaused: true})
+		}
 		return c.JSON(s)
 	}
 }

@@ -299,3 +299,15 @@ Core 退出只停止其绑定的消费者和 producer；在用户 hook/模块 St
 不能只把 go-nsq 的 StopChan（可能由30秒兜底关闭）当成业务完成。Stop 后或重复启动 consumer 返回 error。
 ShutdownWithTimeout 只限制调用等待，不强杀 handler；不响应取消的 handler 会推迟依赖释放。
 不要在实例 OnShutdown 中调用全局 CloseNSQ。配置了 NSQ 却初始化失败会阻止 ready，New 签名不变。
+
+## 有限自动投递与原消息保留
+
+`NSQConsumerConfig.MaxDeliveryAttempts` 非零时，用 broker 的原消息 `Attempts` 限制业务处理次数（等于上限仍允许处理）。它强制底层 `MaxAttempts=0`，超限消息在调用业务 handler 前以原身份 REQ，并将本消费者 RDY 调整为 0；不会 FIN、清空队列、重新发布或生成新命令。`DeliveryState()` 提供 topic/channel/paused/attempts/limit 的脱敏快照，`DeliveryPaused()` 可检查暂停状态；普通 `ChangeMaxInFlight` 不能解除暂停。
+
+暂停覆盖本消费者整个订阅，同订阅健康消息也会等待；已经接纳的并发 handler 允许完成。多实例必须全部配置相同边界。原文保留依赖 broker 的持久化与运维保留策略，该机制不是单消息耐久隔离或业务 ACK，也不证明业务失败。重启不重置 broker Attempts，超限原消息仍触发保护；禁止通过换消息 ID、清 channel 或重置资金命令恢复。运维须先确认原执行结果、修复依赖及核对各 owner 原幂等／ACK 事实，再由受控变更调整投递预算并重启消费者；资金结果未知只能查询原尝试或人工核对，不得再次发送付款。
+
+该字段为 0 时保持原默认行为；`DisableMaxAttempts=true` 单独使用仍表示无限重试，不会自动启用暂停保护。
+
+暂停实例仍可能保持 NSQ 连接，不能只用 `client_count=0` 判断消费健康；应对 `DeliveryState().Paused` 独立告警。broker 的原消息次数是否跨重启保留以实际 NSQ 版本及持久化事实为准，本机制不承诺 broker 故障后的全生命周期精确预算。
+
+`app.NSQDeliveryPaused()` 只读取本应用消费者的内存暂停状态。内置 `/health` 在暂停时返回 503；`monitor.StatsHandler` 同样返回 503 并附带 `nsq_delivery_paused:true`，正常响应保持原格式。可复用服务不可用告警，不能仅依赖 NSQ 连接数判断健康。

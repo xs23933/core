@@ -647,6 +647,10 @@ func (app *Core) unwindStartup(ln net.Listener, err error) error {
 
 func (app *Core) registerHealthRoute() {
 	app.GET("/health", func(c Ctx) error {
+		if app.NSQDeliveryPaused() {
+			c.Status(StatusServiceUnavailable)
+			return c.JSON(Map{"nsq_delivery_paused": true})
+		}
 		c.Status(StatusNoContent)
 		c.Response().DoWriteHeader()
 		return nil

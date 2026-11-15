@@ -100,6 +100,22 @@ func (app *Core) NewNSQConsumer(conf NSQConsumerConfig) (*NSQConsumer, error) {
 	return newNSQConsumer(conf, app.resources.authSecret, app.resources)
 }
 
+// NSQDeliveryPaused 只检查本应用拥有的消费者，不执行网络访问。
+func (app *Core) NSQDeliveryPaused() bool {
+	if app == nil || app.resources == nil {
+		return false
+	}
+	app.resources.mu.Lock()
+	consumers := append([]*NSQConsumer(nil), app.resources.consumers...)
+	app.resources.mu.Unlock()
+	for _, consumer := range consumers {
+		if consumer.DeliveryPaused() {
+			return true
+		}
+	}
+	return false
+}
+
 // stopConsumers runs before user shutdown hooks and module Stop. Legacy Stop
 // methods may wait for consumer.Start to return, so withdrawal cannot wait until
 // after those methods have finished.

@@ -196,30 +196,33 @@ func (p *NSQProducer) Stop() {
 
 // NSQConsumerConfig 消费者配置
 type NSQConsumerConfig struct {
-	AuthSecret         string        // 非空时显式覆盖，否则继承最近成功 InitNSQ 的认证凭据。
-	Topic              string        // Topic 名称（必填）
-	Channel            string        // Channel 名称（必填）
-	NSQDs              []string      // 直连 nsqd 地址列表（如 ["127.0.0.1:4150"]）
-	Lookupds           []string      // nsqlookupd 地址列表（如 ["127.0.0.1:4161"]）
-	Concurrency        int           // 并发处理数（默认 1）
-	MaxInFlight        int           // 最大在途消息数（默认 200）
-	MaxAttempts        uint16        // 最大重试次数（默认 5）
-	DisableMaxAttempts bool          // 显式关闭超限自动 FIN，由业务持久化结果决定是否确认。
-	MaxBackoff         time.Duration // 最大退避时间（默认 2m）
-	MsgTimeout         time.Duration // 消息处理超时（0 使用服务端默认）
+	AuthSecret          string        // 非空时显式覆盖，否则继承最近成功 InitNSQ 的认证凭据。
+	Topic               string        // Topic 名称（必填）
+	Channel             string        // Channel 名称（必填）
+	NSQDs               []string      // 直连 nsqd 地址列表（如 ["127.0.0.1:4150"]）
+	Lookupds            []string      // nsqlookupd 地址列表（如 ["127.0.0.1:4161"]）
+	Concurrency         int           // 并发处理数（默认 1）
+	MaxInFlight         int           // 最大在途消息数（默认 200）
+	MaxAttempts         uint16        // 最大重试次数（默认 5）
+	DisableMaxAttempts  bool          // 显式关闭超限自动 FIN，由业务持久化结果决定是否确认。
+	MaxDeliveryAttempts uint16        // 非零时超限暂停本消费者并保留原消息，禁止自动 FIN。
+	MaxBackoff          time.Duration // 最大退避时间（默认 2m）
+	MsgTimeout          time.Duration // 消息处理超时（0 使用服务端默认）
 }
 
 // NSQConsumer 封装 nsq.Consumer
 type NSQConsumer struct {
-	consumer    *nsq.Consumer
-	config      NSQConsumerConfig
-	handler     nsq.HandlerFunc
-	stopOnce    sync.Once
-	lifecycleMu sync.Mutex
-	started     bool
-	stopped     bool
-	active      sync.WaitGroup
-	owner       *applicationResources
+	consumer       *nsq.Consumer
+	config         NSQConsumerConfig
+	handler        nsq.HandlerFunc
+	stopOnce       sync.Once
+	lifecycleMu    sync.Mutex
+	started        bool
+	stopped        bool
+	deliveryPaused bool
+	pausedAttempts uint16
+	active         sync.WaitGroup
+	owner          *applicationResources
 }
 
 // NewNSQConsumer 创建 NSQ Consumer
@@ -240,7 +243,7 @@ func newNSQConsumer(conf NSQConsumerConfig, secret string, owner *applicationRes
 	if conf.MaxInFlight <= 0 {
 		conf.MaxInFlight = 200
 	}
-	if conf.DisableMaxAttempts {
+	if conf.DisableMaxAttempts || conf.MaxDeliveryAttempts > 0 {
 		conf.MaxAttempts = 0
 	} else if conf.MaxAttempts == 0 {
 		conf.MaxAttempts = 5
@@ -403,6 +406,17 @@ func (nc *NSQConsumer) beginStart(handler NSQHandlerFunc) error {
 			nc.lifecycleMu.Unlock()
 			return errors.New("nsq consumer is stopping")
 		}
+		if nc.deliveryPaused || (nc.config.MaxDeliveryAttempts > 0 && msg.Attempts > nc.config.MaxDeliveryAttempts) {
+			if !nc.deliveryPaused {
+				nc.deliveryPaused = true
+				nc.pausedAttempts = msg.Attempts
+				nc.consumer.ChangeMaxInFlight(0)
+				Warn("NSQ delivery paused: topic=%s channel=%s attempts=%d limit=%d; original message retained, operator recovery required", nc.config.Topic, nc.config.Channel, msg.Attempts, nc.config.MaxDeliveryAttempts)
+			}
+			nc.lifecycleMu.Unlock()
+			msg.RequeueWithoutBackoff(time.Minute)
+			return nil
+		}
 		nc.active.Add(1)
 		nc.lifecycleMu.Unlock()
 		defer nc.active.Done()
@@ -440,7 +454,35 @@ func (nc *NSQConsumer) Stats() *nsq.ConsumerStats {
 
 // ChangeMaxInFlight 动态调整最大在途消息数
 func (nc *NSQConsumer) ChangeMaxInFlight(maxInFlight int) {
+	nc.lifecycleMu.Lock()
+	defer nc.lifecycleMu.Unlock()
+	if nc.deliveryPaused {
+		return
+	}
 	nc.consumer.ChangeMaxInFlight(maxInFlight)
+}
+
+// NSQDeliveryState 提供不含消息正文的投递暂停观测。
+type NSQDeliveryState struct {
+	Topic    string `json:"topic"`
+	Channel  string `json:"channel"`
+	Paused   bool   `json:"paused"`
+	Attempts uint16 `json:"attempts"`
+	Limit    uint16 `json:"limit"`
+}
+
+// DeliveryState 返回投递预算与暂停原因，供健康检查和告警读取。
+func (nc *NSQConsumer) DeliveryState() NSQDeliveryState {
+	nc.lifecycleMu.Lock()
+	defer nc.lifecycleMu.Unlock()
+	return NSQDeliveryState{Topic: nc.config.Topic, Channel: nc.config.Channel, Paused: nc.deliveryPaused, Attempts: nc.pausedAttempts, Limit: nc.config.MaxDeliveryAttempts}
+}
+
+// DeliveryPaused 表示本消费者因投递次数耗尽而暂停；原消息仍保留在 broker。
+func (nc *NSQConsumer) DeliveryPaused() bool {
+	nc.lifecycleMu.Lock()
+	defer nc.lifecycleMu.Unlock()
+	return nc.deliveryPaused
 }
 
 // IsStarved 判断消费者是否饥饿（可用于背压）

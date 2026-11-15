@@ -28,3 +28,5 @@
 
 框架内部及底层测试可显式注册路由；下游业务默认使用自动 Handler。
 实现与文档冲突时先读当前实现、测试，再同步文档，不猜测 API。
+
+NSQ 有限自动处理且不丢消息使用 `NSQConsumerConfig.MaxDeliveryAttempts`；超限暂停整个消费者并保留原消息，见 [NSQ](skills/core-nsq.md#有限自动投递与原消息保留)。
