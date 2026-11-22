@@ -221,6 +221,7 @@ type NSQConsumer struct {
 	stopped        bool
 	deliveryPaused bool
 	pausedAttempts uint16
+	resumes        map[string]NSQDeliveryResume
 	recoveries     map[string]*NSQDeliveryRecovery
 	recovery       *NSQDeliveryRecovery
 	recoveryTimer  *time.Timer

@@ -3308,3 +3308,5 @@ HTTP/3 回调以同一应用锁检查关闭状态并发布 server 所有权；Sh
 启用 `workload.enabled` 的 Gateway HTTP 反代只接受 `https://` 实例，并按 route.service_name 验证工作负载身份；身份不可用时拒绝受理，不回退明文。内部 HTTP listener/client 使用 `WorkloadServerTLSConfig()` / `WorkloadClientTLSConfig(target)` 复用动态证书；调用方须显式用 `tls.NewListener` 启用内部TLS，并保留应用授权。Gateway 公共浏览器 listener 不要求工作负载客户端证书，详见 [工作负载说明](workload/README.md)。
 
 `app.NSQDeliveryPaused()` 只读取本应用消费者的内存暂停状态。内置 `/health` 在暂停时返回 503；`monitor.StatsHandler` 同样返回 503 并附带 `nsq_delivery_paused:true`，正常响应保持原格式。可复用服务不可用告警，不能仅依赖 NSQ 连接数判断健康。
+
+完成原消息及依赖核验后，私有运维入口可显式调用 `NSQConsumer.ResumeDelivery(commandKey)` 恢复正常准入；只清暂停且保留原次数保护，同键不重复解除后续暂停，拒绝活动恢复预算或已停止实例。详见 [NSQ正常恢复合同](skills/core-nsq.md#修复后的正常准入恢复)。

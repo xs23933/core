@@ -26,6 +26,9 @@ func (nc *NSQConsumer) RecoverDelivery(key string, budget uint32, deadline time.
 		}
 		return *prior, nil
 	}
+	if _, exists := nc.resumes[key]; exists {
+		return NSQDeliveryRecovery{}, ErrNSQRecoveryConflict
+	}
 	now := time.Now()
 	if key == "" || len(key) > 128 || budget == 0 || budget > 1000000 || !deadline.After(now) || deadline.Sub(now) > 15*time.Minute {
 		return NSQDeliveryRecovery{}, errors.New("invalid nsq recovery budget or deadline")
@@ -64,4 +67,41 @@ func (nc *NSQConsumer) pauseRecoveryLocked() {
 	nc.recovery.Active = false
 	nc.consumer.ChangeMaxInFlight(0)
 	Info("NSQ bounded recovery paused: topic=%s channel=%s used=%d budget=%d", nc.config.Topic, nc.config.Channel, nc.recovery.Used, nc.recovery.Budget)
+}
+
+// NSQDeliveryResume 固定一次恢复正常准入的结果，不代表原消息已完成。
+type NSQDeliveryResume struct {
+	CommandKey string `json:"command_key"`
+	Resumed    bool   `json:"resumed"`
+}
+
+// ResumeDelivery 仅解除已诊断修复的暂停；原次数边界再次触发时仍会暂停。
+// 调用方必须校验当前进程代次及精确订阅，同键重放绝不再次修改准入。
+func (nc *NSQConsumer) ResumeDelivery(key string) (NSQDeliveryResume, error) {
+	nc.lifecycleMu.Lock()
+	defer nc.lifecycleMu.Unlock()
+	if !nc.started || nc.stopped {
+		return NSQDeliveryResume{}, ErrNSQRecoveryConflict
+	}
+	if prior, ok := nc.resumes[key]; ok {
+		return prior, nil
+	}
+	if key == "" || len(key) > 128 {
+		return NSQDeliveryResume{}, errors.New("invalid nsq resume key")
+	}
+	if _, exists := nc.recoveries[key]; exists {
+		return NSQDeliveryResume{}, ErrNSQRecoveryConflict
+	}
+	if !nc.deliveryPaused || nc.config.MaxDeliveryAttempts == 0 || len(nc.resumes) >= 128 || (nc.recovery != nil && nc.recovery.Active) {
+		return NSQDeliveryResume{}, ErrNSQRecoveryConflict
+	}
+	if nc.resumes == nil {
+		nc.resumes = make(map[string]NSQDeliveryResume)
+	}
+	result := NSQDeliveryResume{CommandKey: key, Resumed: true}
+	nc.resumes[key] = result
+	nc.deliveryPaused = false
+	nc.consumer.ChangeMaxInFlight(nc.config.MaxInFlight)
+	Info("NSQ normal delivery resumed: topic=%s channel=%s; original attempt limit retained", nc.config.Topic, nc.config.Channel)
+	return result, nil
 }

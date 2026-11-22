@@ -32,3 +32,5 @@
 NSQ 有限自动处理且不丢消息使用 `NSQConsumerConfig.MaxDeliveryAttempts`；超限暂停整个消费者并保留原消息，见 [NSQ](skills/core-nsq.md#有限自动投递与原消息保留)。
 
 专项授权后可经私有运维入口使用 `NSQConsumer.RecoverDelivery` 有限恢复原 handler；调用方验证当前进程代次及订阅范围，预算/截止到期继续暂停，同键不充值，不改原消息次数。
+
+完成原消息及依赖核验后，私有运维入口可显式调用 `NSQConsumer.ResumeDelivery(commandKey)` 恢复正常准入；只清暂停且保留原次数保护，同键不重复解除后续暂停，拒绝活动恢复预算或已停止实例。详见 [NSQ正常恢复合同](skills/core-nsq.md#修复后的正常准入恢复)。
