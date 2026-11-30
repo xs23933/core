@@ -4,6 +4,13 @@ database:
   default:
     type: sqlite
     dsn: data.db
+    # For MySQL/MariaDB/PostgreSQL, replace type/dsn above before enabling replicas:
+    # replicas:
+    #   - name: replica1
+    #     dsn: "${ENV:APP_REPLICA1_DSN}"
+    #   - name: replica2
+    #     dsn: "${ENV:APP_REPLICA2_DSN}"
+    # Ordinary reads use replicas; use dbresolver.Write for consistent reads.
 restful:
   status: status
   data: data

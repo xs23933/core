@@ -402,3 +402,65 @@ id := core.NewUUID()
 Core 关闭自己创建的数据库池；关闭旧应用不会删除后来应用的同名全局默认。SModels 通过创建回调使用该数据库创建时的雪花生成器，NewDB Session/关联保存也保留归属；相同 node_id 的应用共享序列，避免重复ID。
 `core.Conn/DBType/NewModel` 保持进程级兼容，NewModel 的配置以传入 conf 为准，返回 map 为快照。
 配置了数据库但初始化失败时，New 保持原签名，Serve/Run 返回脱敏错误且不发布 ready；部分成功的连接会被回收。
+
+## 一主多从与读写分离
+
+每个命名数据库仍以 `dsn` 指定唯一主库；增加非空 `replicas` 列表时自动启用
+GORM DBResolver。支持 `mysql`/`mariadb` 和 `pg`/`postgres`/`pgsql`；不跨数据库引擎复制。
+省略 `replicas` 或使用空列表保持单库行为。现有 `app.Conn`、`core.Conn` 和 `NewModel` 签名不变。
+
+```yaml
+# 此片段替换 database.default；数据库服务器的复制关系须提前建立。
+database:
+  default:
+    type: mysql
+    dsn: "${ENV:APP_PRIMARY_DSN}"
+    max_open_conns: 100
+    max_idle_conns: 20
+    conn_max_lifetime: 300s
+    replicas:
+      - name: replica1
+        dsn: "${ENV:APP_REPLICA1_DSN}"
+        max_open_conns: 40
+      - name: replica2
+        dsn: "${ENV:APP_REPLICA2_DSN}"
+```
+
+每个从库必须有唯一 `name` 和独立 DSN，不能继承主库 DSN；名称只接受 ASCII 字母、数字、
+下划线和连字符，转大写并把连字符转下划线后也不能重复。其余允许字段为
+`max_open_conns`、`max_idle_conns`、`conn_max_lifetime`，默认继承主库设置，限制按每个节点的连接池计算。
+命名库 `default`、从库 `replica1` 的 DSN 环境覆盖为 `CORE_DATABASE_DEFAULT_REPLICA1_DSN`；
+命名库 `analytics` 对应 `CORE_DATABASE_ANALYTICS_REPLICA1_DSN`。扁平单库配置的从库也使用 `DEFAULT`。
+环境覆盖优先于从库 `dsn`；主库 `CORE_DATABASE_DSN` 不覆盖从库。
+
+普通 GORM 查询随机选择一个从库，创建/更新/删除走主库；同一请求的多次查询不保证落在同一从库。
+默认 `db.Transaction`/`db.Begin` 从主库开启；事务内部固定连接，必须把 `tx` 传给所有 DAO 操作。
+显式 `dbresolver.Read` 开启的事务会固定从库，不应用于读写事务。
+
+```go
+// 方法体片段：db := app.Conn() 注入 DAO，ctx 是请求 context。
+// 需要 import "gorm.io/plugin/dbresolver"。
+err := db.WithContext(ctx).Find(&users).Error // 普通读取：从库
+err = db.WithContext(ctx).Clauses(dbresolver.Write).First(&order, "id = ?", id).Error
+err = db.WithContext(ctx).Clauses(dbresolver.Write).Transaction(func(tx *core.DB) error {
+    // 所有读写使用 tx。
+    return tx.Create(&order).Error
+})
+```
+
+余额/权限/幂等判断、写后立即读取、迁移及复杂原生 SQL 必须显式使用 `dbresolver.Write`。
+GORM `clause.Locking` 查询走主库；Raw SQL 由插件按语句形态判断，复杂锁定语法、CTE、存储过程等不依赖自动识别。
+从库存在复制延迟，自动路由不提供跨请求读己之写或多次查询一致快照保证。
+
+初始化要求主库及所有配置的从库均能成功连接；失败不发布本次数据库集合，回收已创建的连接池。
+运行期间使用插件的默认随机策略，不做健康摘除、延迟探测、读失败回主或结果未知请求重试。
+Core 不配置数据库复制，也不选主/提升从库；这些由数据库集群管理负责。
+应用退出自动关闭全部池；手动管理 `NewModel` 返回连接时使用 `core.CloseDB(db)`，
+不要仅用 `db.DB().Close()` 关闭主库。CloseDB 对 Core 管理的连接幂等；Session 共享池，关闭会影响同源 Session。
+
+注意：既有 `core.WithTransaction` 不调用 Begin，只提交/回滚传入的事务；新代码使用上面的 GORM Transaction。
+
+验证：`model_replica_test.go` 包含独立文件的路由/事务/资源关闭回归。
+可选真实驱动测试 `TestModelReplicaDatabaseIntegration` 接受
+`CORE_TEST_MYSQL_PRIMARY_DSN`/`CORE_TEST_MYSQL_REPLICA_DSN`，以及对应 `MARIADB`、`PG` 前缀。
+只执行 `SELECT 1`，验证连接装配，不验证复制、复制延迟或集群故障切换。

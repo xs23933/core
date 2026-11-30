@@ -82,9 +82,7 @@ func openModels(conf Options, debug, colorful bool, generator *sid.SnowflakeID) 
 	defer func() {
 		if err != nil {
 			for _, db := range dbs {
-				if sqlDB, e := db.DB(); e == nil {
-					_ = sqlDB.Close()
-				}
+				_ = CloseDB(db)
 			}
 			dbs, types = nil, nil
 		}
@@ -105,9 +103,7 @@ func openModels(conf Options, debug, colorful bool, generator *sid.SnowflakeID) 
 		if e := db.Callback().Create().Before("gorm:before_create").Register(modelSnowflakeKey, func(tx *DB) {
 			tx.Statement.Settings.Store(modelSnowflakeKey, generator)
 		}); e != nil {
-			if sqlDB, err := db.DB(); err == nil {
-				_ = sqlDB.Close()
-			}
+			_ = CloseDB(db)
 			return e
 		}
 		dbs[name], types[name] = db, cfg.GetString("type")
@@ -156,17 +152,20 @@ func NewNID() nid.ID {
 	return nid.MustGenerate()
 }
 
-func openDB(conf Options, debug, colorful bool, name ...string) (db *DB, err error) {
+func openSingleDB(conf Options, debug, colorful bool, name ...string) (*DB, error) {
+	return openDatabaseDSN(conf, databaseDSN(conf, name...), debug, colorful)
+}
+
+func openDatabaseDSN(conf Options, dsn string, debug, colorful bool) (db *DB, err error) {
 	tp := conf.GetString("type")
-	dsn := databaseDSN(conf, name...)
 	if dsn == "" {
 		return nil, ErrNoConfig
 	}
 	var dial gorm.Dialector
 	switch tp {
-	case "mysql":
+	case "mysql", "mariadb":
 		dial = mysql.Open(dsn)
-	case "pg":
+	case "pg", "postgres", "pgsql":
 		dial = postgres.Open(dsn)
 	case "sqlite", "sqlite3":
 		dial = sqlite.Open(dsn)
@@ -191,6 +190,9 @@ func openDB(conf Options, debug, colorful bool, name ...string) (db *DB, err err
 		})
 	}
 	if err != nil {
+		if db != nil {
+			_ = CloseDB(db)
+		}
 		return nil, err
 	}
 	maxOpenConns := conf.GetInt("max_open_conns", 100)

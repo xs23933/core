@@ -3310,3 +3310,15 @@ HTTP/3 回调以同一应用锁检查关闭状态并发布 server 所有权；Sh
 `app.NSQDeliveryPaused()` 只读取本应用消费者的内存暂停状态。内置 `/health` 在暂停时返回 503；`monitor.StatsHandler` 同样返回 503 并附带 `nsq_delivery_paused:true`，正常响应保持原格式。可复用服务不可用告警，不能仅依赖 NSQ 连接数判断健康。
 
 完成原消息及依赖核验后，私有运维入口可显式调用 `NSQConsumer.ResumeDelivery(commandKey)` 恢复正常准入；只清暂停且保留原次数保护，同键不重复解除后续暂停，拒绝活动恢复预算或已停止实例。详见 [NSQ正常恢复合同](skills/core-nsq.md#修复后的正常准入恢复)。
+
+
+### 数据库一主多从
+
+命名库保留 `dsn` 作为唯一主库，新增 `replicas: [{name: replica1, dsn: "..."}]` 即自动启用
+GORM DBResolver 随机从库读取、主库写入；支持 MySQL/MariaDB（`mysql`/`mariadb`）和
+PostgreSQL（`pg`/`postgres`/`pgsql`）。未配置从库保持单库行为。
+事务固定开启时的连接，业务事务使用 `db.Clauses(dbresolver.Write).Transaction(...)`；
+余额、权限、幂等判断及写后读取须显式主库。配置中的复制关系须由数据库集群提前建立。
+不提供健康摘除、复制延迟探测、自动选主或自动重试。
+应用关闭时回收全部池；手动管理 NewModel 资源用 `core.CloseDB(db)`，仅关闭 `db.DB()` 不会关闭从库。
+完整配置、环境覆盖、事务示例和验证边界见 [Model 主从说明](skills/core-model.md#一主多从与读写分离)。

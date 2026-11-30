@@ -172,12 +172,7 @@ func (r *applicationResources) closeResources() error {
 		}
 	}
 	for _, db := range r.dbs {
-		sqlDB, err := db.DB()
-		if err != nil {
-			result = errors.Join(result, err)
-			continue
-		}
-		result = errors.Join(result, sqlDB.Close())
+		result = errors.Join(result, CloseDB(db))
 	}
 	return result
 }
