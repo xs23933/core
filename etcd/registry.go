@@ -137,12 +137,17 @@ func (r *Registry) doRegister() error {
 	r.registered = true
 	r.value = string(value)
 	r.mu.Unlock()
-	response, err := txn.Then(put).Commit()
+	response, err := txn.Then(put).Else(clientv3.OpGet(r.opts.ServiceKey())).Commit()
 	if err != nil {
 		return fmt.Errorf("put service: %w", err)
 	}
 	if !response.Succeeded {
-		return ErrRegistrationSuperseded
+		// 比较失败也可能是原租约刚好过期；只有同事务读到其它原件才表示已被接管。
+		current := response.Responses[0].GetResponseRange()
+		if len(current.Kvs) > 0 && string(current.Kvs[0].Value) != previousValue {
+			return ErrRegistrationSuperseded
+		}
+		return fmt.Errorf("registration changed during lease recovery")
 	}
 	r.mu.Lock()
 	r.registered = true

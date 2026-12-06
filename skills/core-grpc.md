@@ -208,7 +208,7 @@ Core 将实际入站能力写入实例 metadata 的 `grpc_enabled`，覆盖调�
 
 Core 初次注册携带 `ready=false`；`Listen` / `Run` 完成 Handler、gRPC、TLS 和路由目录准备后发布 `ready=true`。准备失败会清理注册；Gateway 和 gRPC resolver 不选择未就绪实例。直接使用 `etcd.NewRegistry` 的旧调用方默认不写 ready，兼容旧就绪语义；可设置 `Options.RegistrationReady` 并调用 `Registry.SetReady(ctx, ready)`。
 
-每个 Registry 自动生成唯一 `generation`，租约恢复保留该代标识和 readiness。恢复使用 etcd CAS，已被后继代替换的旧进程停止重注册；新 Registry 初次注册仍允许同固定 key 接管。并存副本使用不同 `service_id`。注销先取消并等待续租/恢复任务停止，再撤销自身租约，避免晚写或删除后继注册；注册和 readiness 写入均有截止时间。
+每个 Registry 自动生成唯一 `generation`，租约恢复保留该代标识和 readiness。恢复使用 etcd CAS；比较失败时在同一事务读取当前原件，仅发现其它原件才停止旧进程重注册，原租约在比较期间过期则沿原恢复循环重试；新 Registry 初次注册仍允许同固定 key 接管。并存副本使用不同 `service_id`。注销先取消并等待续租/恢复任务停止，再撤销自身租约，避免晚写或删除后继注册；注册和 readiness 写入均有截止时间。
 
 ```go
 app := core.New(core.LoadConfigFile("config.yaml"))
