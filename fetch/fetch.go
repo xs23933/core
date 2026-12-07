@@ -36,14 +36,16 @@ const (
 // call creates an independent FetchRequest, so per-request headers, query
 // values, and body data do not leak into later requests.
 type Fetch struct {
-	baseURL  string
-	mu       sync.Mutex
-	client   atomic.Value // *http.Client
-	headers  atomic.Value // http.Header, copy-on-write
-	before   atomic.Value // []FetchBeforeHook, copy-on-write
-	after    atomic.Value // []FetchAfterHook, copy-on-write
-	debug    atomic.Bool
-	debugLog func(string)
+	baseURL          string
+	mu               sync.Mutex
+	client           atomic.Value // *http.Client
+	headers          atomic.Value // http.Header, copy-on-write
+	before           atomic.Value // []FetchBeforeHook, copy-on-write
+	after            atomic.Value // []FetchAfterHook, copy-on-write
+	debug            atomic.Bool
+	maxResponseBytes atomic.Int64
+	disableGzip      atomic.Bool
+	debugLog         func(string)
 }
 
 // FetchRequest is one request built from a reusable Fetch client.
@@ -61,11 +63,9 @@ type FetchRequest struct {
 	err     error
 }
 
-// FetchResult contains the response metadata and the final response body.
-//
-// Body is transparently gzip-decoded when needed and then passed through all
-// After hooks. Header is cloned from the http.Response so callers can safely
-// read values such as X-Token after Do/Result returns.
+// FetchResult 包含响应元数据及处理后的正文。
+// 默认按需要解码 gzip，再执行 After；DecodeGzip(false) 可关闭手动解码。
+// Header 是响应头副本，可在请求结束后读取。
 type FetchResult struct {
 	StatusCode int
 	Status     string
@@ -527,6 +527,7 @@ func (r *FetchRequest) Result(ctx context.Context, out ...any) (*FetchResult, er
 		}
 	}
 	logbridge.Debug("%s %s", r.method, reqURL)
+	maxResponseBytes, decodeGzip := r.fetch.maxResponseBytes.Load(), !r.fetch.disableGzip.Load()
 	resp, err := r.fetch.httpClient().Do(req)
 	if err != nil {
 		if resp != nil {
@@ -540,7 +541,7 @@ func (r *FetchRequest) Result(ctx context.Context, out ...any) (*FetchResult, er
 	}
 	defer resp.Body.Close()
 
-	respBody, err := readResponseBody(resp)
+	respBody, err := readResponseBody(resp, maxResponseBytes, decodeGzip)
 	if err != nil {
 		logbridge.Debug("failed to read response body: %v", err)
 		r.fetch.logDebug(req, body, resp, nil, err)
@@ -654,12 +655,12 @@ func (f *Fetch) storeAfter(hooks []FetchAfterHook) {
 	f.after.Store(hooks)
 }
 
-func readResponseBody(resp *http.Response) ([]byte, error) {
+func readResponseBody(resp *http.Response, maxBytes int64, decodeGzip bool) ([]byte, error) {
 	if resp == nil || resp.Body == nil {
 		return nil, nil
 	}
 	reader := io.Reader(resp.Body)
-	if !resp.Uncompressed && hasContentEncoding(resp.Header, "gzip") {
+	if decodeGzip && !resp.Uncompressed && hasContentEncoding(resp.Header, "gzip") {
 		gz, err := gzip.NewReader(resp.Body)
 		if err != nil {
 			return nil, err
@@ -667,7 +668,19 @@ func readResponseBody(resp *http.Response) ([]byte, error) {
 		defer gz.Close()
 		reader = gz
 	}
-	return io.ReadAll(reader)
+	if maxBytes <= 0 {
+		return io.ReadAll(reader)
+	}
+	body, err := io.ReadAll(io.LimitReader(reader, maxBytes))
+	if err != nil {
+		return nil, err
+	}
+	if n, err := io.CopyN(io.Discard, reader, 1); n > 0 {
+		return nil, ErrResponseTooLarge
+	} else if err != nil && err != io.EOF {
+		return nil, err
+	}
+	return body, nil
 }
 
 func hasContentEncoding(headers http.Header, encoding string) bool {

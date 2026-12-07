@@ -38,3 +38,5 @@ NSQ 有限自动处理且不丢消息使用 `NSQConsumerConfig.MaxDeliveryAttemp
 数据库主从：`dsn` 主库 + `replicas` 命名从库列表自动读写分离（MySQL/MariaDB/PostgreSQL）；
 强一致读取显式 `db.Clauses(dbresolver.Write)`，事务使用 GORM Transaction 并传递 tx。
 手动关闭使用 `core.CloseDB(db)` 回收所有池。配置与故障边界见 [Model](skills/core-model.md#一主多从与读写分离)。
+
+外部 HTTP 使用 `fetch`；需要有限正文或原文证明时用 `MaxResponseBytes`、`DecodeGzip`、`Transport` 和 `FollowRedirects`，配置与默认边界见 [Fetch](skills/core-fetch.md)。

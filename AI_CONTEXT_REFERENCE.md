@@ -403,6 +403,17 @@ idx := core.SHA256Hash("user@example.com")
 
 可复用客户端使用 `fetch.New(baseURL).Timeout(45 * time.Second).SetProxy(proxyURL)` 配置每次请求预算，无需为超时构造 `http.Client`。非正值保持默认 30 秒，更短的父 context deadline 优先。Timeout 复制并原子替换客户端配置，保留代理、Cookie、重定向和其它设置；不修改调用方传入或已开始请求使用的客户端。
 
+可直接用 `Transport(http.RoundTripper)` 配置连接行为，`FollowRedirects(false)` 保留原跳转响应而不请求目标，`MaxResponseBytes(n)` 在 After／解码前限制正文，超限返回 `ErrResponseTooLarge` 且不提供截断正文。非正上限保持默认不限；默认 gzip 解码后再限制大小。`DecodeGzip(false)` 只关闭 Fetch 手动解压，需保留网络原文时同时设置 transport 的 `DisableCompression=true`。这些选项不改变已有调用默认值；Transport、Timeout 与跳转设置复制原客户端后生效，不修改调用方传入的 Client。SetProxy 会替换 transport，组合使用时先设代理、再设最终 transport。
+
+```go
+// 独立回环客户端保留原文，只读取有限证明；URL与签名由所属协议入口校验。
+api := fetch.New().Transport(&http.Transport{
+    Proxy: nil, DisableCompression: true,
+    ResponseHeaderTimeout: time.Second, IdleConnTimeout: 30 * time.Second,
+}).Timeout(2 * time.Second).FollowRedirects(false).MaxResponseBytes(16 << 10).DecodeGzip(false)
+```
+
+
 外部 HTTP API 调用优先使用独立子包 `github.com/xs23933/core/v3/fetch`。
 
 导入：
