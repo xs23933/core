@@ -20,6 +20,9 @@ import (
 	gatewayroute "github.com/xs23933/core/v3/gateway/route"
 )
 
+// HTTPInstanceHeader 只从当前路由所属服务的就绪目录中精确选择实例。
+const HTTPInstanceHeader = "X-Core-Instance-ID"
+
 // RegisterHTTPRoute explicitly publishes an HTTP route definition to etcd.
 // The service must already have enabled etcd registry/discovery.
 func RegisterHTTPRoute(app *core.Core, value *Route, routePrefix ...string) error {
@@ -202,7 +205,7 @@ func (gw *EtcdGateway) createHTTPProxyHandler(route *Route) core.HandlerFunc {
 		Transport: transport,
 		ErrorHandler: func(w http.ResponseWriter, req *http.Request, proxyErr error) {
 			state, _ := req.Context().Value(httpProxyRetryContextKey{}).(httpProxyRetryState)
-			if gatewayRequestCanRetry(req.Method) && !state.retried && req.Context().Err() == nil && (req.Body == nil || req.Body == http.NoBody || req.GetBody != nil) {
+			if strings.TrimSpace(req.Header.Get(HTTPInstanceHeader)) == "" && gatewayRequestCanRetry(req.Method) && !state.retried && req.Context().Err() == nil && (req.Body == nil || req.Body == http.NoBody || req.GetBody != nil) {
 				if alternate := gw.getHTTPInstanceExcept(route.ServiceName, state.instanceID); alternate != nil {
 					retryState := httpProxyRetryState{instanceID: alternate.ID, retried: true}
 					retryReq := req.Clone(context.WithValue(req.Context(), httpProxyRetryContextKey{}, retryState))
@@ -225,7 +228,14 @@ func (gw *EtcdGateway) createHTTPProxyHandler(route *Route) core.HandlerFunc {
 		},
 	}
 	return func(ctx core.Ctx) error {
-		instance := gw.getHTTPInstance(route.ServiceName)
+		var instance *HTTPInstance
+		if id := strings.TrimSpace(ctx.GetHeader(HTTPInstanceHeader)); id != "" {
+			if registered := gw.loadHTTPInstances()[route.ServiceName]; registered != nil {
+				instance = registered.byID[id]
+			}
+		} else {
+			instance = gw.getHTTPInstance(route.ServiceName)
+		}
 		if instance == nil {
 			return ctx.Status(http.StatusServiceUnavailable).JSON(core.Map{
 				"code": http.StatusServiceUnavailable,

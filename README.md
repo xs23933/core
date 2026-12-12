@@ -3056,6 +3056,10 @@ func (h *Handler) GetByID(c core.Ctx) error {}
 [完整总览](AI_CONTEXT_REFERENCE.md)、[Handler 参考](skills/core-handler-reference.md) 与
 [Ctx 参考](skills/core-ctx-reference.md) 保留按需查阅。框架 API 与运行行为不因本次文档整理改变。
 
+## HTTP 精准实例访问
+
+HTTP 反代可通过 `X-Core-Instance-ID` 指定当前路由所属服务的已就绪实例；实例由现有 etcd watch 动态增删，不需要重新发布路由。指定实例缺失返回503，连接失败不切换到其它实例；不传此头沿用原负载均衡与只读重试。该头只选择可信注册实例，不接受主机地址，也不代替业务授权。
+
 ## 版本历史
 
 ### v3.1.73

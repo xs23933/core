@@ -44,6 +44,9 @@ tags: [go, core-framework, gateway, grpc, etcd, http, reflection]
 - 删除部分实例会更新方法并集；全部实例离线保留最后的路由并返回 503。手工路由仍优先于自动路由；`gateway.grpc_service_excludes` 和 `gateway/public_routes` 的既有职责不变。
 - 实例删除、`ready:false`、代次或地址替换时，旧连接立即退出选择并禁止新调用；已进入的 unary RPC 完成后才关闭连接。`ReflectionProxy.Drain()` 非阻塞返回共享完成通道，不自动强杀；`Close()` 仍用于显式最终强制清理。池保留排空连接的所有权，避免最终退出遗漏旧连接。HTTP 摘除不取消在途反代。业务服务必须在最终退出前自行停止新业务/消息领取并排空异步工作，不能把传输层在途数量当成业务已完成。
 
+
+HTTP 反代可通过 `X-Core-Instance-ID` 指定当前路由所属服务的已就绪实例；实例由现有 etcd watch 动态增删，不需要重新发布路由。指定实例缺失返回503，连接失败不切换到其它实例；不传此头沿用原负载均衡与只读重试。该头只选择可信注册实例，不接受主机地址，也不代替业务授权。
+
 ## 2. 网关启动模板
 
 ```go

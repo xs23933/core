@@ -1039,6 +1039,9 @@ func (m *LogMonitor) UnRegister(c chan string) {
 }
 
 func (m *LogMonitor) Broadcast(msg string) {
+	// 与注销共用锁，避免旧订阅快照仍在发送时管道已关闭。
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	clients := m.loadClients()
 	if len(clients) == 0 {
 		return

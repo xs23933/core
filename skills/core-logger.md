@@ -168,6 +168,8 @@ for msg := range ch {
 }
 ```
 
+广播与注销在原 Monitor 锁内协调发送和关闭，支持持续日志输出时安全退出订阅；慢订阅者仍采用非阻塞跳过。
+
 原理：`HookWriter` 在写入日志时同步 `Broadcast` 给所有注册的 channel。阻塞的客户端自动跳过，不影响整体性能。
 
 ## EventHub — SSE 事件推送

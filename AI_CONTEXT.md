@@ -40,3 +40,5 @@ NSQ 有限自动处理且不丢消息使用 `NSQConsumerConfig.MaxDeliveryAttemp
 手动关闭使用 `core.CloseDB(db)` 回收所有池。配置与故障边界见 [Model](skills/core-model.md#一主多从与读写分离)。
 
 外部 HTTP 使用 `fetch`；需要有限正文或原文证明时用 `MaxResponseBytes`、`DecodeGzip`、`Transport` 和 `FollowRedirects`，配置与默认边界见 [Fetch](skills/core-fetch.md)。
+
+HTTP 反代可通过 `X-Core-Instance-ID` 指定当前路由所属服务的已就绪实例；实例由现有 etcd watch 动态增删，不需要重新发布路由。指定实例缺失返回503，连接失败不切换到其它实例；不传此头沿用原负载均衡与只读重试。该头只选择可信注册实例，不接受主机地址，也不代替业务授权。
