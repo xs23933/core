@@ -78,6 +78,11 @@ func TestModelReplicaConfigRejectsInvalidBeforeOpening(t *testing.T) {
 // Separate SQLite files make routing observable without a replication server.
 // Production configuration restricts replicas to MySQL/MariaDB/PostgreSQL.
 func TestModelReplicaRoutingAndShutdown(t *testing.T) {
+	for _, policy := range []string{"replica", "primary"} {
+		t.Run(policy, func(t *testing.T) { testReplicaRouting(t, policy) })
+	}
+}
+func testReplicaRouting(t *testing.T, policy string) {
 	primary, err := openDB(Options{"type": "sqlite", "dsn": filepath.Join(t.TempDir(), "primary.db")}, false, false)
 	if err != nil {
 		t.Fatal(err)
@@ -95,17 +100,24 @@ func TestModelReplicaRoutingAndShutdown(t *testing.T) {
 	}
 	setup(primary, 100)
 	var replicas []gorm.Dialector
+	var nodes PrimaryReads
 	for i := 1; i <= 2; i++ {
 		node, err := openDB(Options{"type": "sqlite", "dsn": filepath.Join(t.TempDir(), fmt.Sprintf("r%d.db", i))}, false, false)
 		if err != nil {
 			t.Fatal(err)
 		}
 		setup(node, i)
+		nodes = append(nodes, node)
 		pool, _ := node.DB()
 		owner.pools = append(owner.pools, pool)
 		replicas = append(replicas, sqlite.Dialector{Conn: pool})
 	}
-	if err := registerModelReplicas(primary, replicas); err != nil {
+	if policy == "primary" {
+		err = primary.Use(nodes)
+	} else {
+		err = registerModelReplicas(primary, replicas)
+	}
+	if err != nil {
 		t.Fatal(err)
 	}
 	type probe struct {
@@ -113,9 +125,38 @@ func TestModelReplicaRoutingAndShutdown(t *testing.T) {
 		Marker int
 	}
 	seen := map[int]bool{}
+	if policy == "primary" {
+		var plain probe
+		if err := primary.Table("probes").Take(&plain).Error; err != nil || plain.Marker != 100 {
+			t.Fatalf("默认读主库 %v %v", plain, err)
+		}
+		if err := primary.Clauses(ReadReplica).Transaction(func(tx *DB) error {
+			var first, second probe
+			if err := tx.Table("probes").Take(&first).Error; err != nil {
+				return err
+			}
+			if err := tx.Clauses(ReadReplica).Raw("SELECT * FROM probes").Scan(&second).Error; err != nil {
+				return err
+			}
+			if first.Marker == 100 || first != second {
+				return fmt.Errorf("只读事务漂移 %v %v", first, second)
+			}
+			return nil
+		}, &sql.TxOptions{ReadOnly: true}); err != nil {
+			t.Fatal(err)
+		}
+		if err := primary.Clauses(ReadReplica).Table("probes").Where("id = ?", 1).Update("marker", 100).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+
 	for i := 0; i < 100; i++ {
 		var row probe
-		if err := primary.WithContext(context.Background()).Table("probes").First(&row, 1).Error; err != nil {
+		read := primary.WithContext(context.Background())
+		if policy == "primary" {
+			read = read.Clauses(ReadReplica)
+		}
+		if err := read.Table("probes").First(&row, 1).Error; err != nil {
 			t.Fatal(err)
 		}
 		if row.Marker != 1 && row.Marker != 2 {
@@ -135,7 +176,7 @@ func TestModelReplicaRoutingAndShutdown(t *testing.T) {
 	}
 	if err := primary.Transaction(func(tx *DB) error {
 		var row probe
-		if err := tx.Table("probes").First(&row, 1).Error; err != nil {
+		if err := tx.Clauses(ReadReplica).Table("probes").First(&row, 1).Error; err != nil {
 			return err
 		}
 		if row.Marker != 101 {
@@ -167,50 +208,61 @@ func TestModelReplicaRoutingAndShutdown(t *testing.T) {
 // Only SELECT is issued; the databases need no application tables or replication.
 func TestModelReplicaDatabaseIntegration(t *testing.T) {
 	for _, tp := range []string{"mysql", "mariadb", "pg"} {
-		t.Run(tp, func(t *testing.T) {
-			primaryDSN := os.Getenv("CORE_TEST_" + normalizeDatabaseEnvName(tp) + "_PRIMARY_DSN")
-			replicaDSN := os.Getenv("CORE_TEST_" + normalizeDatabaseEnvName(tp) + "_REPLICA_DSN")
-			if primaryDSN == "" || replicaDSN == "" {
-				t.Skip("integration DSNs not configured")
-			}
-			db, err := openDB(Options{
-				"type": tp, "dsn": primaryDSN, "max_open_conns": 11,
-				"replicas": []Options{
-					{"name": "r1", "dsn": replicaDSN, "max_open_conns": 3},
-					{"name": "r2", "dsn": replicaDSN, "max_open_conns": 4},
-				},
-			}, false, false, "integration")
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer CloseDB(db)
-			owner := db.Config.Plugins["core:model_pools"].(*modelPools)
-			if len(owner.pools) != 3 {
-				t.Fatalf("pool count: %d", len(owner.pools))
-			}
-			for i, want := range []int{11, 3, 4} {
-				if got := owner.pools[i].Stats().MaxOpenConnections; got != want {
-					t.Fatalf("pool %d max connections: %d, want %d", i, got, want)
+		for _, policy := range []string{"replica", "primary"} {
+			t.Run(tp+"/"+policy, func(t *testing.T) {
+				primaryDSN := os.Getenv("CORE_TEST_" + normalizeDatabaseEnvName(tp) + "_PRIMARY_DSN")
+				replicaDSN := os.Getenv("CORE_TEST_" + normalizeDatabaseEnvName(tp) + "_REPLICA_DSN")
+				if primaryDSN == "" || replicaDSN == "" {
+					t.Skip("integration DSNs not configured")
 				}
-			}
-			for _, mode := range []dbresolver.Operation{dbresolver.Read, dbresolver.Write} {
-				var one int
-				if err := db.Clauses(mode).Raw("SELECT 1").Scan(&one).Error; err != nil || one != 1 {
-					t.Fatalf("%s: %d %v", mode, one, err)
+				db, err := openDB(Options{
+					"type": tp, "read_policy": policy, "dsn": primaryDSN, "max_open_conns": 11,
+					"replicas": []Options{
+						{"name": "r1", "dsn": replicaDSN, "max_open_conns": 3},
+						{"name": "r2", "dsn": replicaDSN, "max_open_conns": 4},
+					},
+				}, false, false, "integration")
+				if err != nil {
+					t.Fatal(err)
 				}
-			}
-			if err := CloseDB(db); err != nil {
-				t.Fatal(err)
-			}
-			for i, pool := range owner.pools {
-				if err := pool.Ping(); err == nil {
-					t.Fatalf("pool %d still open", i)
+				defer CloseDB(db)
+				owner := db.Config.Plugins["core:model_pools"].(*modelPools)
+				if len(owner.pools) != 3 {
+					t.Fatalf("pool count: %d", len(owner.pools))
 				}
-			}
-		})
+				for i, want := range []int{11, 3, 4} {
+					if got := owner.pools[i].Stats().MaxOpenConnections; got != want {
+						t.Fatalf("pool %d max connections: %d, want %d", i, got, want)
+					}
+				}
+				if policy == "primary" {
+					if len(ReplicaDBs(db)) != 2 {
+						t.Fatal("从库数量不符")
+					}
+					selected, err := db.Clauses(ReadReplica).DB()
+					if err != nil || selected == owner.pools[0] {
+						t.Fatal("显式读取未选择从库")
+					}
+				}
+				for _, mode := range []clause.Expression{ReadReplica, dbresolver.Write} {
+					var one int
+					if err := db.Clauses(mode).Raw("SELECT 1").Scan(&one).Error; err != nil || one != 1 {
+						t.Fatalf("%v: %d %v", mode, one, err)
+					}
+				}
+				if err := CloseDB(db); err != nil {
+					t.Fatal(err)
+				}
+				for i, pool := range owner.pools {
+					if err := pool.Ping(); err == nil {
+						t.Fatalf("pool %d still open", i)
+					}
+				}
+			})
+		}
 	}
-}
 
+}
 func TestModelReplicaYAMLAndSingleDatabaseCompatibility(t *testing.T) {
 	t.Setenv("CORE_REPLICA_YAML_DSN", "replica-from-env")
 	path := filepath.Join(t.TempDir(), "config.yaml")
@@ -250,5 +302,15 @@ func TestModelReplicaYAMLAndSingleDatabaseCompatibility(t *testing.T) {
 			}()
 		}
 		wg.Wait()
+	}
+}
+
+func TestReadPolicyValidation(t *testing.T) {
+	for _, policy := range []any{nil, 1, "", "unrecognized"} {
+		db, err := openDB(Options{"type": "sqlite", "dsn": ":memory:", "read_policy": policy}, false, false)
+		if err == nil {
+			CloseDB(db)
+			t.Fatalf("错误策略被接受 %v", policy)
+		}
 	}
 }

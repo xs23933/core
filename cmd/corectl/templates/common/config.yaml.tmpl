@@ -5,12 +5,13 @@ database:
     type: sqlite
     dsn: data.db
     # For MySQL/MariaDB/PostgreSQL, replace type/dsn above before enabling replicas:
+    # read_policy: primary  # 默认读主库，仅用 Clauses(core.ReadReplica) 选择从库
     # replicas:
     #   - name: replica1
     #     dsn: "${ENV:APP_REPLICA1_DSN}"
     #   - name: replica2
     #     dsn: "${ENV:APP_REPLICA2_DSN}"
-    # Ordinary reads use replicas; use dbresolver.Write for consistent reads.
+    # 省略 read_policy 时普通查询自动读从库，强一致查询使用 dbresolver.Write。
 restful:
   status: status
   data: data

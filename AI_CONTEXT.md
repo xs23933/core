@@ -36,7 +36,7 @@ NSQ 有限自动处理且不丢消息使用 `NSQConsumerConfig.MaxDeliveryAttemp
 完成原消息及依赖核验后，私有运维入口可显式调用 `NSQConsumer.ResumeDelivery(commandKey)` 恢复正常准入；只清暂停且保留原次数保护，同键不重复解除后续暂停，拒绝活动恢复预算或已停止实例。详见 [NSQ正常恢复合同](skills/core-nsq.md#修复后的正常准入恢复)。
 
 数据库主从：`dsn` 主库 + `replicas` 命名从库列表自动读写分离（MySQL/MariaDB/PostgreSQL）；
-强一致读取显式 `db.Clauses(dbresolver.Write)`，事务使用 GORM Transaction 并传递 tx。
+`read_policy: primary` 默认读主库，用 `db.Clauses(core.ReadReplica)` 选择从库。自动分流模式强一致读取显式 `db.Clauses(dbresolver.Write)`，事务使用 GORM Transaction 并传递 tx。
 手动关闭使用 `core.CloseDB(db)` 回收所有池。配置与故障边界见 [Model](skills/core-model.md#一主多从与读写分离)。
 
 外部 HTTP 使用 `fetch`；需要有限正文或原文证明时用 `MaxResponseBytes`、`DecodeGzip`、`Transport` 和 `FollowRedirects`，配置与默认边界见 [Fetch](skills/core-fetch.md)。

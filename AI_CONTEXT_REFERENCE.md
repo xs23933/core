@@ -1312,10 +1312,11 @@ Brotli/SSE/WebSocket：新增 middleware/brotli.New，复用已有brotli依赖�
 
 ### 数据库一主多从
 
-命名库保留 `dsn` 作为唯一主库，新增 `replicas: [{name: replica1, dsn: "..."}]` 即自动启用
+命名库保留 `dsn` 作为唯一主库，新增 `replicas: [{name: replica1, dsn: "..."}]` 默认启用
 GORM DBResolver 随机从库读取、主库写入；支持 MySQL/MariaDB（`mysql`/`mariadb`）和
 PostgreSQL（`pg`/`postgres`/`pgsql`）。未配置从库保持单库行为。
-事务固定开启时的连接，业务事务使用 `db.Clauses(dbresolver.Write).Transaction(...)`；
+设 `read_policy: primary` 后普通读取走主库，仅 `db.Clauses(core.ReadReplica)` 显式选择从库。省略或设 `replica` 保留自动分流。
+事务固定开启时的连接，自动分流下业务事务使用 `db.Clauses(dbresolver.Write).Transaction(...)`；
 余额、权限、幂等判断及写后读取须显式主库。配置中的复制关系须由数据库集群提前建立。
 不提供健康摘除、复制延迟探测、自动选主或自动重试。
 应用关闭时回收全部池；手动管理 NewModel 资源用 `core.CloseDB(db)`，仅关闭 `db.DB()` 不会关闭从库。

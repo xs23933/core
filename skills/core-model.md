@@ -405,7 +405,7 @@ Core 关闭自己创建的数据库池；关闭旧应用不会删除后来应用
 
 ## 一主多从与读写分离
 
-每个命名数据库仍以 `dsn` 指定唯一主库；增加非空 `replicas` 列表时自动启用
+每个命名数据库仍以 `dsn` 指定唯一主库；增加非空 `replicas` 列表时默认启用
 GORM DBResolver。支持 `mysql`/`mariadb` 和 `pg`/`postgres`/`pgsql`；不跨数据库引擎复制。
 省略 `replicas` 或使用空列表保持单库行为。现有 `app.Conn`、`core.Conn` 和 `NewModel` 签名不变。
 
@@ -418,6 +418,7 @@ database:
     max_open_conns: 100
     max_idle_conns: 20
     conn_max_lifetime: 300s
+    # read_policy: primary  # 仅显式选择从库
     replicas:
       - name: replica1
         dsn: "${ENV:APP_REPLICA1_DSN}"
@@ -433,7 +434,13 @@ database:
 命名库 `analytics` 对应 `CORE_DATABASE_ANALYTICS_REPLICA1_DSN`。扁平单库配置的从库也使用 `DEFAULT`。
 环境覆盖优先于从库 `dsn`；主库 `CORE_DATABASE_DSN` 不覆盖从库。
 
-普通 GORM 查询随机选择一个从库，创建/更新/删除走主库；同一请求的多次查询不保证落在同一从库。
+`read_policy` 省略或设为 `replica` 时沿用自动分流。设为 `primary` 时普通查询、原生 SQL、写入和默认事务使用主库。
+仅对允许延迟的读取调用 `db.WithContext(ctx).Clauses(core.ReadReplica).Find(&rows)`。在事务开始前指定此子句可选择只读事务的从库，
+同时传入 `&sql.TxOptions{ReadOnly:true}`。事务内不会切换连接。无从库时沿用当前连接。每次显式选择随机使用一个从库，
+多次查询需要一致快照时使用同一个只读事务。应用启动时可遍历 `core.ReplicaDBs(db)` 给 primary 策略的物理从库分别安装连接池限制。
+该策略不注册自动 DBResolver，单独指定 `dbresolver.Read` 不会选择从库。
+
+以下是默认自动分流行为。普通 GORM 查询随机选择一个从库，创建/更新/删除走主库；同一请求的多次查询不保证落在同一从库。
 默认 `db.Transaction`/`db.Begin` 从主库开启；事务内部固定连接，必须把 `tx` 传给所有 DAO 操作。
 显式 `dbresolver.Read` 开启的事务会固定从库，不应用于读写事务。
 
@@ -453,7 +460,7 @@ GORM `clause.Locking` 查询走主库；Raw SQL 由插件按语句形态判断�
 从库存在复制延迟，自动路由不提供跨请求读己之写或多次查询一致快照保证。
 
 初始化要求主库及所有配置的从库均能成功连接；失败不发布本次数据库集合，回收已创建的连接池。
-运行期间使用插件的默认随机策略，不做健康摘除、延迟探测、读失败回主或结果未知请求重试。
+运行期间随机选择从库，不做健康摘除、延迟探测、读失败回主或结果未知请求重试。
 Core 不配置数据库复制，也不选主/提升从库；这些由数据库集群管理负责。
 应用退出自动关闭全部池；手动管理 `NewModel` 返回连接时使用 `core.CloseDB(db)`，
 不要仅用 `db.DB().Close()` 关闭主库。CloseDB 对 Core 管理的连接幂等；Session 共享池，关闭会影响同源 Session。

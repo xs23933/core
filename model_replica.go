@@ -4,12 +4,14 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"strings"
 	"sync"
 
 	"gorm.io/driver/mysql"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 	"gorm.io/plugin/dbresolver"
 )
 
@@ -50,6 +52,10 @@ func CloseDB(db *DB) error {
 }
 
 func openDB(conf Options, debug, colorful bool, name ...string) (db *DB, err error) {
+	policy, configured := conf["read_policy"]
+	if configured && policy != "primary" && policy != "replica" {
+		return nil, errors.New("database read_policy must be primary or replica")
+	}
 	replicas, err := modelReplicaConfigs(conf, name...)
 	if err != nil {
 		return nil, err
@@ -72,6 +78,7 @@ func openDB(conf Options, debug, colorful bool, name ...string) (db *DB, err err
 	if err = db.Use(owner); err != nil {
 		return nil, err
 	}
+	var explicit PrimaryReads
 	var dialectors []gorm.Dialector
 	for _, replica := range replicas {
 		// DSN resolution is already complete; do not apply the primary's env override.
@@ -85,6 +92,10 @@ func openDB(conf Options, debug, colorful bool, name ...string) (db *DB, err err
 			return nil, e
 		}
 		owner.pools = append(owner.pools, nodePool)
+		if policy == "primary" {
+			explicit = append(explicit, node)
+			continue
+		}
 		switch dial := node.Dialector.(type) {
 		case *mysql.Dialector:
 			cfg := *dial.Config
@@ -96,13 +107,65 @@ func openDB(conf Options, debug, colorful bool, name ...string) (db *DB, err err
 			dialectors = append(dialectors, postgres.New(cfg))
 		}
 	}
-	if len(dialectors) > 0 {
+	if len(explicit) > 0 {
+		err = db.Use(explicit)
+	} else if len(dialectors) > 0 {
 		err = registerModelReplicas(db, dialectors)
-		if err != nil {
-			return nil, errors.New("database replica resolver initialization failed")
-		}
+	}
+	if err != nil {
+		return nil, errors.New("database replica resolver initialization failed")
 	}
 	return db, nil
+}
+
+// PrimaryReads 为已有主库挂接显式读取的从库。手动挂接时由调用方管理各池生命周期。
+type PrimaryReads []*DB
+
+func (PrimaryReads) Name() string { return "core:primary_reads" }
+
+func (nodes PrimaryReads) Initialize(db *DB) error {
+	// 写操作在 GORM 开启默认事务前恢复主库，已有事务保持原连接。
+	write := func(tx *DB) {
+		for _, node := range nodes {
+			if tx.Statement.ConnPool == node.Statement.ConnPool {
+				tx.Statement.ConnPool = tx.Config.ConnPool
+				return
+			}
+		}
+	}
+	for _, err := range []error{
+		db.Callback().Create().Before("*").Register("core:primary_write", write),
+		db.Callback().Update().Before("*").Register("core:primary_write", write),
+		db.Callback().Delete().Before("*").Register("core:primary_write", write),
+		db.Callback().Raw().Before("*").Register("core:primary_write", write),
+	} {
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ReplicaDBs 返回 primary 策略的从库，供应用启动时按物理池安装资源限制。
+func ReplicaDBs(db *DB) PrimaryReads {
+	nodes, _ := db.Config.Plugins[PrimaryReads(nil).Name()].(PrimaryReads)
+	return nodes
+}
+
+type replicaRead struct{}
+
+// ReadReplica 用于 db.Clauses(core.ReadReplica)，只在允许延迟的读取或只读事务之前指定。
+var ReadReplica replicaRead
+
+func (replicaRead) Build(clause.Builder) {}
+func (replicaRead) ModifyStatement(stmt *gorm.Statement) {
+	if nodes := ReplicaDBs(stmt.DB); len(nodes) > 0 {
+		if stmt.ConnPool == stmt.DB.Config.ConnPool {
+			stmt.ConnPool = nodes[rand.IntN(len(nodes))].Statement.ConnPool
+		}
+		return
+	}
+	dbresolver.Read.ModifyStatement(stmt)
 }
 
 func registerModelReplicas(db *DB, replicas []gorm.Dialector) error {
