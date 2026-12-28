@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/quic-go/quic-go/http3"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -341,7 +342,7 @@ func TestHTTP3PublicationAndShutdownShareOwnership(t *testing.T) {
 	}
 	defer conn.Close()
 	done := make(chan error, 1)
-	go func() { done <- app.serveHTTP3(conn, tlsServer.TLS) }()
+	go func() { done <- app.serveHTTP3(conn, &http3.Server{Handler: app, TLSConfig: tlsServer.TLS}) }()
 	deadline := time.NewTimer(time.Second)
 	defer deadline.Stop()
 	poll := time.NewTicker(time.Millisecond)

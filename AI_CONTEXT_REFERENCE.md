@@ -1323,3 +1323,7 @@ PostgreSQL（`pg`/`postgres`/`pgsql`）。未配置从库保持单库行为。
 不提供健康摘除、复制延迟探测、自动选主或自动重试。
 应用关闭时回收全部池；手动管理 NewModel 资源用 `core.CloseDB(db)`，仅关闭 `db.DB()` 不会关闭从库。
 完整配置、环境覆盖、事务示例和验证边界见 [Model 主从说明](skills/core-model.md#一主多从与读写分离)。
+
+## 静态预压缩与 HTTPS 传输
+
+四种静态 API 用 `core.StaticConfig{Precompressed: true}` 协商构建副本，详见[静态文件](skills/core-static.md)。启用 HTTPS 后，嵌套配置 `http3.enabled` 控制同端口 QUIC，详见[证书与授权](skills/core-certificates.md)及[对比条件](STATIC_PERFORMANCE.md)。

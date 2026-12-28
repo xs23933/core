@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path"
+	"path/filepath"
 	"reflect"
 	"runtime"
 	"strconv"
@@ -21,6 +22,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
 	"github.com/xs23933/core/v3/certificate"
 	"github.com/xs23933/core/v3/etcd"
@@ -377,53 +379,32 @@ func (app *Core) Serve(ln net.Listener) error {
 	}
 	defer app.shutdown()
 
-	if app.dynamicCertificateManager != nil {
-		if err := app.Server.ServeTLS(ln, "", ""); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			return err
-		}
-		return nil
-	}
-
-	// 优先使用 certMagic
-	if app.certMagicEnabled || app.certMagicConfig.Email != "" {
-		if err := app.goBackground(func() error {
-			if app.startupContextErr() != nil {
-				return nil
-			}
-			ln, err := reuseport.ListenUDPWithReusePort("udp", ":https")
-			if err != nil {
+	magic := app.certMagicEnabled || app.certMagicConfig.Email != ""
+	if app.TLSConfig != nil && (app.dynamicCertificateManager != nil || magic || app.certManager != nil || len(app.TLSConfig.Certificates) > 0 || app.TLSConfig.GetCertificate != nil || app.TLSConfig.GetConfigForClient != nil) {
+		if app.Conf.GetBool("http3.enabled", magic) {
+			if err := app.startHTTP3(ln); err != nil {
+				_ = ln.Close()
 				return err
 			}
-			tls3 := &tls.Config{MinVersion: app.TLSConfig.MinVersion, GetCertificate: app.TLSConfig.GetCertificate, NextProtos: append([]string{"h3"}, app.TLSConfig.NextProtos...)}
-			return app.serveHTTP3(ln, tls3)
-		}); err != nil {
-			return err
 		}
-		// CertMagic 的 TLS 配置已经设置好了
-		if err := app.Server.ServeTLS(ln, "", ""); err != nil {
-			return err
+		if app.certManager != nil && !magic {
+			Info("ACME Enabled, serving HTTPS on :443")
+			go func() {
+				mux := http.NewServeMux()
+				mux.Handle("/.well-known/acme-challenge/", app.certManager.HTTPHandler(nil))
+				mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+					target := "https://" + r.Host + r.URL.String()
+					http.Redirect(w, r, target, http.StatusMovedPermanently)
+				})
+				httpSrv := &http.Server{Handler: mux}
+				if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+					Erro("HTTP server error: %v", err)
+				}
+			}()
 		}
-		return nil
-
-	}
-
-	if app.certManager != nil {
-		Info("ACME Enabled, serving HTTPS on :443")
-		go func() {
-			mux := http.NewServeMux()
-			mux.Handle("/.well-known/acme-challenge/", app.certManager.HTTPHandler(nil))
-			mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-				target := "https://" + r.Host + r.URL.String()
-				http.Redirect(w, r, target, http.StatusMovedPermanently)
-			})
-			httpSrv := &http.Server{Handler: mux}
-			if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-				Erro("HTTP server error: %v", err)
-			}
-		}()
 
 		if err := app.Server.ServeTLS(ln, "", ""); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			Erro(" ACME Error: %v", err)
+			Erro("HTTPS server error: %v", err)
 			return err
 		}
 		return nil
@@ -436,18 +417,51 @@ func (app *Core) Serve(ln net.Listener) error {
 	return nil
 }
 
-// The callback owns conn even when Shutdown wins before server publication.
-func (app *Core) serveHTTP3(conn net.PacketConn, config *tls.Config) error {
+// startHTTP3 仅在已配置 HTTPS 后调用，使用实际绑定地址，UDP 不可用时保留 TCP。
+func (app *Core) startHTTP3(ln net.Listener) error {
+	addr, ok := ln.Addr().(*net.TCPAddr)
+	if !ok {
+		return nil
+	}
+	udp, err := net.ListenUDP("udp", &net.UDPAddr{IP: addr.IP, Port: addr.Port, Zone: addr.Zone})
+	if err != nil {
+		Warn("HTTP/3 unavailable on %s, continuing with HTTPS: %v", addr, err)
+		return nil
+	}
+	handler := app.Handler
+	if handler == nil {
+		handler = app
+	}
+	server := &http3.Server{Addr: addr.String(), Handler: handler, TLSConfig: app.TLSConfig.Clone(), QUICConfig: &quic.Config{}}
+	if err := app.goBackground(func() error {
+		if err := app.serveHTTP3(udp, server); err != nil {
+			Warn("HTTP/3 stopped on %s: %v", addr, err)
+		}
+		return nil
+	}); err != nil {
+		udp.Close()
+		return err
+	}
+	app.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.TLS != nil && w.Header().Get(HeaderAltSvc) == "" {
+			_ = server.SetQUICHeaders(w.Header())
+		}
+		handler.ServeHTTP(w, r)
+	})
+	return nil
+}
+
+// 后台任务拥有 UDP 套接字，即使关闭先于发布也负责回收。
+func (app *Core) serveHTTP3(conn net.PacketConn, server *http3.Server) error {
 	defer conn.Close()
 	app.mutex.Lock()
 	if app.shutdownStarted || app.Ctx.Err() != nil {
 		app.mutex.Unlock()
 		return nil
 	}
-	server := &http3.Server{Addr: app.addr, Handler: app, TLSConfig: config}
 	app.h3 = server
 	app.mutex.Unlock()
-	Info("Starting HTTP/3 (%s) server", app.addr)
+	Info("Starting HTTP/3 (%s) server", server.Addr)
 	err := server.Serve(conn)
 	if errors.Is(err, http.ErrServerClosed) {
 		return nil
@@ -612,11 +626,7 @@ func (app *Core) prepareTLSForServe() error {
 		} else if err := app.onDemand(app.certMagicConfig.Email, app.certMagicConfig.CacheDir); err != nil {
 			return fmt.Errorf("on-demand certificate setup: %w", err)
 		}
-		app.Server.TLSConfig = &tls.Config{
-			MinVersion:     app.TLSConfig.MinVersion,
-			GetCertificate: app.TLSConfig.GetCertificate,
-			NextProtos:     append([]string{"h2"}, app.TLSConfig.NextProtos...),
-		}
+		app.Server.TLSConfig = app.TLSConfig.Clone()
 		return http2.ConfigureServer(app.Server, &http2.Server{})
 	}
 
@@ -753,7 +763,11 @@ func (app *Core) StaticFS(relativePath string, fs http.FileSystem, config ...Sta
 	if strings.Contains(relativePath, ":") || strings.Contains(relativePath, "*") {
 		panic("URL parameters can not be used when serving a static folder")
 	}
-	handle := withStaticCache(app.staticHandler(relativePath, fs), "", config)
+	serve := app.staticHandler(relativePath, fs)
+	if len(config) > 0 && config[0].Precompressed {
+		serve = staticVariants(serve, fs, joinPaths("", relativePath), "", config[0])
+	}
+	handle := withStaticCache(serve, "", config)
 	uri := path.Join(relativePath, "*")
 	app.GET(uri, handle)
 	app.HEAD(uri, handle)
@@ -764,20 +778,28 @@ func (app *Core) StaticFS(relativePath string, fs http.FileSystem, config ...Sta
 //
 // app.StaticFile("/favicon.ico", "./favicon.ico")
 func (app *Core) StaticFile(relativePath, dirname string, config ...StaticConfig) Router {
-	return app.staticFileHandler(relativePath, withStaticCache(func(c Ctx) error {
+	serve := HandlerFunc(func(c Ctx) error {
 		c.File(dirname)
 		return nil
-	}, dirname, config))
+	})
+	if len(config) > 0 && config[0].Precompressed {
+		serve = staticVariants(serve, http.Dir(filepath.Dir(dirname)), "", filepath.Base(dirname), config[0])
+	}
+	return app.staticFileHandler(relativePath, withStaticCache(serve, dirname, config))
 }
 
 // StaticFileFS works just like `StaticFile` but a custom `http.FileSystem` can be used instead..
 //
 // app.StaticFileFS("favicon.ico", "./resources/favicon.ico", Dir{".", false})
 func (app *Core) StaticFileFS(relativePath, dirname string, fs http.FileSystem, config ...StaticConfig) Router {
-	return app.staticFileHandler(relativePath, withStaticCache(func(c Ctx) error {
+	serve := HandlerFunc(func(c Ctx) error {
 		c.FileFromFS(dirname, fs)
 		return nil
-	}, dirname, config))
+	})
+	if len(config) > 0 && config[0].Precompressed {
+		serve = staticVariants(serve, fs, "", path.Clean("/"+dirname), config[0])
+	}
+	return app.staticFileHandler(relativePath, withStaticCache(serve, dirname, config))
 }
 
 func (app *Core) staticFileHandler(relativePath string, handler HandlerFunc) Router {

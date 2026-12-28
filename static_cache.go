@@ -17,6 +17,10 @@ type StaticConfig struct {
 	// Immutable is only appropriate when changing content also changes its URL.
 	// HTML always uses no-cache so entry documents can discover new assets.
 	Immutable bool
+	// Precompressed 启用同目录的 .br、.zst 和 .gz 预压缩文件。
+	Precompressed bool
+	// Encodings 以空格分隔，同权重时按顺序选择，默认 br zstd gzip。
+	Encodings string
 }
 
 func withStaticCache(handler HandlerFunc, filename string, config []StaticConfig) HandlerFunc {
@@ -71,6 +75,10 @@ func (w *staticCacheWriter) applyPolicy(status int) {
 func (w *staticCacheWriter) WriteHeader(code int) {
 	// Apply before delegating: another wrapper may commit bodyless responses
 	// immediately from WriteHeader (e.g. gzip when receiving a 304).
+	if code == http.StatusPreconditionFailed {
+		w.Header().Del("Content-Length")
+		w.Header().Del("Content-Encoding")
+	}
 	w.applyPolicy(code)
 	w.ResponseWriter.WriteHeader(code)
 	// Core defers committing headers until the body is written. Preserve that

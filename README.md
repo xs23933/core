@@ -650,6 +650,8 @@ gzip 默认压缩 JSON、HTML、CSS、JS、纯文本、XML、SVG；PNG、WebP、
 
 中间件根据 `Accept-Encoding`（含 q 值）协商并添加 `Vary: Accept-Encoding`。HEAD、CONNECT、Upgrade、Range、204/304、默认 SSE、已有 `Content-Encoding` 和 `Cache-Control: no-transform` 跳过压缩；压缩时移除原始 `Content-Length`、`Accept-Ranges` 和内容摘要，将强 ETag 转为弱 ETag。只缓存不足阈值的前缀，之后流式压缩；普通响应在达到阈值前显式 `Flush`/`DoWriteHeader` 会立即发送原始内容；EnableSSE 开启的 SSE 则先建立编码器。中间件必须在响应写出前执行。
 
+构建阶段同时产出原文件和同名的 `.br`、`.zst` 或 `.gz` 后，使用 `core.StaticConfig{Precompressed: true}` 开启预压缩协商。原文件与压缩副本应原子发布，内容变化时更新文件时间。仅给带内容哈希的 URL 设置 Immutable。旧的无配置调用不探测副本，按位置初始化 StaticConfig 的代码需改为具名字段。见[静态资源配置](skills/core-static.md)及[同条件对比](STATIC_PERFORMANCE.md)。
+
 静态缓存配置也适用于 `StaticFS(relativePath, fs, config...)`、`StaticFile(relativePath, filename, config...)` 和 `StaticFileFS(relativePath, filename, fs, config...)`。不传配置保留原来的缓存行为；传入 `StaticConfig{}` 后，成功的静态资源使用 `Cache-Control: public, max-age=604800`。`MaxAge` 是 `time.Duration`，按整秒输出；负数或小于一秒的正数使用 `no-cache`。HTML（含目录默认 index 页面）始终使用 `no-cache`，允许保存但每次使用前需要重新验证。已有 `Cache-Control` 优先，不给动态 API、重定向或错误响应添加长缓存；条件请求与 Range 由标准库继续处理。只有明确启用 `Immutable` 时才追加 `immutable`，框架不会猜测文件名是否包含内容 hash。
 
 响应已写出后再返回 handler 错误时，Core 记录错误，不再追加错误文本或改写状态，避免破坏已发送的压缩、二进制或流式内容；未写出时仍按原有规则返回错误响应。
@@ -3190,6 +3192,8 @@ if err != nil {
 内置引擎预占回环临时端口，并将 CertMagic solver 固定到该受管理器完整授权保护的 listener；公开挑战入口使用其它端口或外部转发时，也不会自动产生无保护的公网 :80 入口。
 
 `certificate` 包提供业务授权的精确 hostname 证书生命周期：`New(Config)`、`Ensure(ctx, hostname)`、`Remove(ctx, hostname)`、`Status(ctx, hostname)`、`GetCertificate`、`HTTPHandler`、`TLSConfig` 和 `Close`。Ensure 后台申请，未知域名不会在 TLS 握手中触发签发；续期、挑战和新握手均重新检查显式 Authorize 回调。移除绑定后拒绝新握手并停止续期，私钥保留在专用持久存储。
+
+使用 HTTPS 时，可通过嵌套配置 `core.Options{"http3": core.Options{"enabled": true}}` 在相同端口启用 UDP。动态证书逐次授权，UDP 绑定失败保留 TCP，不发布不可用的 Alt-Svc。详见[动态证书与 HTTP/3](skills/core-certificates.md)。
 
 应用在 Run 前使用 `app.UseCertificateManager(manager, ":80")`，现有 `listen: ":443"` 提供 HTTPS，Core 托管挑战 listener 和关闭。该能力与静态 acme/certmagic 配置互斥；生产使用持久 StorageDir，多实例使用具备锁能力的共享 Storage，并将公网 HTTP-01 请求送达挑战 handler。默认生产 CA，Config.CA 可切换 staging/本地 directory，测试应注入 Engine，不访问公网 CA。
 

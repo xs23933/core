@@ -12,6 +12,7 @@ import (
 
 	zstdcodec "github.com/klauspost/compress/zstd"
 	"github.com/xs23933/core/v3"
+	"github.com/xs23933/core/v3/internal/acceptencoding"
 	"github.com/xs23933/core/v3/middleware/brotli"
 	"github.com/xs23933/core/v3/middleware/gzip"
 	"github.com/xs23933/core/v3/middleware/zstd"
@@ -55,7 +56,7 @@ func New(config ...Config) core.HandlerFunc {
 		if original.Written() {
 			return c.Next()
 		}
-		addVary(original.Header())
+		acceptencoding.AddVary(original.Header())
 		coding, identityAllowed := negotiate(c.Request().Header.Values("Accept-Encoding"))
 		w := &responseWriter{ResponseWriter: original, identityAllowed: identityAllowed, head: c.Method() == http.MethodHead}
 		c.SetResponseWriter(w)
@@ -129,98 +130,9 @@ func validate(cfg Config) error {
 	return nil
 }
 
-// Unspecified codings inherit wildcard weights. Duplicate declarations use the
-// minimum weight, so an explicit prohibition cannot be undone by field order.
-func negotiate(values []string) (coding string, identityAllowed bool) {
-	weights := [5]int{-1, -1, -1, -1, -1} // zstd, gzip, identity, wildcard, br
-	for _, value := range values {
-		for item := range strings.SplitSeq(value, ",") {
-			name, params, hasParams := strings.Cut(strings.TrimSpace(item), ";")
-			index := -1
-			switch {
-			case strings.EqualFold(strings.TrimSpace(name), "zstd"):
-				index = 0
-			case strings.EqualFold(strings.TrimSpace(name), "gzip"):
-				index = 1
-			case strings.EqualFold(strings.TrimSpace(name), "br"):
-				index = 4
-			case strings.EqualFold(strings.TrimSpace(name), "identity"):
-				index = 2
-			case strings.TrimSpace(name) == "*":
-				index = 3
-			}
-			if index < 0 {
-				continue
-			}
-			weight := 1000
-			if hasParams {
-				key, value, ok := strings.Cut(strings.TrimSpace(params), "=")
-				if !ok || !strings.EqualFold(key, "q") {
-					weight = 0
-				} else {
-					weight = quality(strings.TrimSpace(value))
-				}
-			}
-			if weights[index] < 0 || weight < weights[index] {
-				weights[index] = weight
-			}
-		}
-	}
-	zq, gq, bq := weights[0], weights[1], weights[4]
-	if zq < 0 {
-		zq = weights[3]
-	}
-	if gq < 0 {
-		gq = weights[3]
-	}
-	if bq < 0 {
-		bq = weights[3]
-	}
-	identityAllowed = weights[2] > 0 || (weights[2] < 0 && weights[3] != 0)
-	best := 0
-	if zq > 0 {
-		coding = "zstd"
-		best = zq
-	}
-	if bq > best {
-		coding = "br"
-		best = bq
-	}
-	if gq > best {
-		coding = "gzip"
-		best = gq
-	}
-	if weights[2] > best {
-		coding = ""
-	}
-	return coding, identityAllowed
-}
-
-// RFC 9110 qvalue is 0..1 with at most three fractional digits. Malformed
-// parameters make that coding unacceptable rather than silently enabling it.
-func quality(value string) int {
-	if value == "0" {
-		return 0
-	}
-	if value == "1" {
-		return 1000
-	}
-	if len(value) < 2 || len(value) > 5 || value[1] != '.' || (value[0] != '0' && value[0] != '1') {
-		return 0
-	}
-	result := 0
-	factor := 100
-	for i := 2; i < len(value); i++ {
-		if value[i] < '0' || value[i] > '9' || (value[0] == '1' && value[i] != '0') {
-			return 0
-		}
-		result += int(value[i]-'0') * factor
-		factor /= 10
-	}
-	if value[0] == '1' {
-		return 1000
-	}
-	return result
+func negotiate(values []string) (string, bool) {
+	p := acceptencoding.Parse(values, []string{"zstd", "br", "gzip"})
+	return p.Codings[0], p.Identity
 }
 
 // Only the negotiation boundary is wrapped here. Compression and transport
@@ -233,24 +145,13 @@ type responseWriter struct {
 	err             error
 }
 
-func addVary(h http.Header) {
-	for _, line := range h.Values("Vary") {
-		for value := range strings.SplitSeq(line, ",") {
-			if strings.EqualFold(strings.TrimSpace(value), "Accept-Encoding") || strings.TrimSpace(value) == "*" {
-				return
-			}
-		}
-	}
-	h.Add("Vary", "Accept-Encoding")
-}
-
 func hasEncoding(h http.Header) bool {
 	encoding := strings.TrimSpace(h.Get("Content-Encoding"))
 	return encoding != "" && !strings.EqualFold(encoding, "identity")
 }
 
 func (w *responseWriter) prepare() {
-	addVary(w.Header())
+	acceptencoding.AddVary(w.Header())
 	status := w.Status()
 	if w.rejected || w.ResponseWriter.Written() || w.identityAllowed || w.head || status < 200 || status == 204 || status == 304 || hasEncoding(w.Header()) {
 		return
@@ -281,7 +182,7 @@ func (w *responseWriter) WriteHeader(code int) {
 	if w.rejected {
 		return
 	}
-	addVary(w.Header())
+	acceptencoding.AddVary(w.Header())
 	w.ResponseWriter.WriteHeader(code)
 }
 func (w *responseWriter) Write(p []byte) (int, error) {

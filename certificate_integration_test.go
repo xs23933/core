@@ -10,11 +10,14 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"github.com/quic-go/quic-go/http3"
 	"github.com/xs23933/core/v3/certificate"
 	"io"
 	"math/big"
 	"net"
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -115,7 +118,7 @@ func TestUseCertificateManagerServesHTTPSAndRejectsRevokedConnections(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	app := New(Options{"listen": "127.0.0.1:0", "debug": false})
+	app := New(Options{"listen": "127.0.0.1:0", "debug": false, "http3": Options{"enabled": true}})
 	t.Cleanup(func() {
 		if err := app.ShutdownWithTimeout(5 * time.Second); err != nil {
 			t.Error(err)
@@ -214,6 +217,43 @@ func TestUseCertificateManagerServesHTTPSAndRejectsRevokedConnections(t *testing
 			t.Fatalf("TLS %x revoked connection skipped current authorization", version)
 		}
 	}
+	revoked.Store(false)
+	probe := func(proto int) error {
+		cfg := &tls.Config{RootCAs: roots, ServerName: host}
+		client := &http.Client{Timeout: 3 * time.Second}
+		if proto == 3 {
+			tr := &http3.Transport{TLSClientConfig: cfg}
+			defer tr.Close()
+			client.Transport = tr
+		} else {
+			tr := &http.Transport{TLSClientConfig: cfg, ForceAttemptHTTP2: true}
+			defer tr.CloseIdleConnections()
+			client.Transport = tr
+		}
+		resp, e := client.Get("https://" + address + "/certificate-probe")
+		if e != nil {
+			return e
+		}
+		defer resp.Body.Close()
+		data, e := io.ReadAll(resp.Body)
+		if e != nil || string(data) != "secured by Core" || resp.ProtoMajor != proto {
+			t.Fatalf("HTTP/%d: %v %q %v", proto, resp.Proto, data, e)
+		}
+		if proto == 2 && !strings.Contains(resp.Header.Get("Alt-Svc"), fmt.Sprintf(`h3=":%d"`, listener.Addr().(*net.TCPAddr).Port)) {
+			t.Fatalf("Alt-Svc: %v", resp.Header)
+		}
+		return nil
+	}
+	for _, proto := range []int{2, 3} {
+		if err = probe(proto); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before := authorizations.Load()
+	revoked.Store(true)
+	if probe(3) == nil || authorizations.Load() <= before {
+		t.Fatal("撤权后 HTTP/3 新连接必须重新授权并拒绝")
+	}
 	if err = app.ShutdownWithTimeout(5 * time.Second); err != nil {
 		t.Fatal(err)
 	}
@@ -240,5 +280,45 @@ func TestUseCertificateManagerServesHTTPSAndRejectsRevokedConnections(t *testing
 	if err == nil {
 		connection.Close()
 		t.Fatal("HTTPS listener remained open after shutdown")
+	}
+}
+
+func TestHTTP3UDPBusyKeepsHTTPS(t *testing.T) {
+	fixture := httptest.NewTLSServer(http.NotFoundHandler())
+	defer fixture.Close()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	addr := ln.Addr().(*net.TCPAddr)
+	udp, err := net.ListenUDP("udp", &net.UDPAddr{IP: addr.IP, Port: addr.Port})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer udp.Close()
+	app := New(Options{"http3": Options{"enabled": true}})
+	app.Handler = app
+	app.TLSConfig = &tls.Config{Certificates: fixture.TLS.Certificates}
+	app.GET("/probe", func(c Ctx) error { return c.SendString("ok") })
+	done := make(chan error, 1)
+	go func() { done <- app.Serve(ln) }()
+	defer app.ShutdownWithTimeout(3 * time.Second)
+	tr := &http.Transport{TLSClientConfig: fixture.Client().Transport.(*http.Transport).TLSClientConfig.Clone(), ForceAttemptHTTP2: true}
+	defer tr.CloseIdleConnections()
+	resp, err := (&http.Client{Transport: tr, Timeout: 3 * time.Second}).Get("https://" + addr.String() + "/probe")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil || string(body) != "ok" || resp.ProtoMajor != 2 || resp.Header.Get("Alt-Svc") != "" {
+		t.Fatalf("%v %s %q %v", err, resp.Proto, body, resp.Header)
+	}
+	if err = app.ShutdownWithTimeout(3 * time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if err = <-done; err != nil {
+		t.Fatal(err)
 	}
 }

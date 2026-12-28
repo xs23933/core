@@ -19,6 +19,7 @@
 
 | 任务 | 读取 |
 | --- | --- |
+| 静态预压缩、HTTPS 与 HTTP/3 | [静态文件](skills/core-static.md)、[动态证书](skills/core-certificates.md) |
 | HTTP/自动路由 | [Handler](skills/core-handler.md)、[Ctx](skills/core-ctx.md) |
 | 目录/装配/迁移 | [架构](skills/core-architecture.md) |
 | 业务/事务 | [Service](skills/core-service.md)、[模型](skills/core-model.md) |

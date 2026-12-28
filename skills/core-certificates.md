@@ -48,3 +48,16 @@ UseCertificateManager 必须在 Run/Serve 前调用，与已有 TLSConfig、acme
 ## 既有静态 CertMagic 的维护
 
 修复旧版 `certmagic` / on-demand 时，独立 Cache 的 `GetConfigForCert` 必须返回用于首次管理和 TLS 握手的同一个 Config，保留 Storage、Issuers、DNS solver 和 subject transformer；不得用共享 `NewDefault()` 缓存配合局部覆盖。失败及关闭路径停止缓存。回归应实际调用 `Cache.RenewManagedCertificates`，确认从实例目录重载新证书，避免仅测试同步续期。外部 Caddy/Nginx 手动加载 PEM 文件时，需要部署层另行重载。
+
+## HTTP/3
+
+```go
+app := core.New(core.Options{
+    "listen": ":443",
+    "http3": core.Options{"enabled": true},
+})
+```
+
+在 Run 前按上文绑定动态证书或配置固定的 app.TLSConfig.Certificates。HTTP/3 使用 HTTPS 实际绑定的 IP 与端口，在防火墙同时允许 TCP 和 UDP。明文监听不启用 QUIC。CertMagic 沿用默认开启，其他 HTTPS 模式默认关闭，可设置 enabled 为 false。绑定 UDP 失败时记录告警并继续提供 HTTPS。TCP 响应通过 Alt-Svc 告知可用端口，外部端口映射须保持一致。
+
+动态证书在装入内存前校验域名，TCP 和 QUIC 新握手检查当前授权与证书有效期。禁止用会话恢复绕过授权，不启用 QUIC 0-RTT。已建立连接上的业务请求仍须按当前权限检查。

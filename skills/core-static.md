@@ -75,3 +75,17 @@ GOCACHE=/private/tmp/core-gocache go test ./middleware/gzip -count=1
 ### 统一压缩协商
 
 同时支持 zstd、br 与 gzip 的站点使用 `middleware/compress.New()` 替代独立压缩入口，按 q 权重选择、平局按 zstd→br→gzip；StaticConfig 缓存策略不变。禁止 identity 而静态响应因阈值、MIME、Range/no-transform 无法压缩时可能返回 406。详见 [统一响应压缩](core-middleware.md#18-统一响应压缩zstdbrotligzip)。
+
+## 构建时预压缩
+
+```go
+app.Static("/assets", "./dist/assets", core.StaticConfig{
+    Precompressed: true, Encodings: "br zstd gzip",
+    MaxAge: 365 * 24 * time.Hour, Immutable: true,
+})
+```
+
+- 四种 API 默认关闭预压缩。开启后按 Accept-Encoding 权重协商，同权重按 Encodings 的空格分隔顺序选取，默认如上。仅支持 br、zstd、gzip，配置重复或未知值在注册时失败。
+- 构建时生成 app.js.br、app.js.zst、app.js.gz，部署时与 app.js 同步切换。原文件必须可读。副本缺失或时间早于原文件时尝试下一种编码。时间相同无法识别内容错配，构建方负责保证一致。自定义 FS 需提供可寻址文件。
+- MIME 取原扩展名，长度取副本大小，Vary 合并 Accept-Encoding。有有效修改时间时按副本时间、大小和编码构造弱 ETag。Range 按原文件处理，客户端禁止原文且无可用副本时返回 406。HTML 默认重新验证。
+- 仅将业务专用中间件挂载到相应 API 前缀。保留必要鉴权。静态目录可用 compress.Config.Skip 跳过动态压缩，预压缩命中无需再次编码。

@@ -325,10 +325,13 @@ func (m *Manager) GetCertificate(hello *tls.ClientHelloInfo) (*tls.Certificate, 
 	if e == nil || e.status.State == StateRemoved {
 		return nil, ErrUnknown
 	}
-	if err = validCertificate(e.cert, host, time.Now()); err != nil {
-		return nil, err
+	// 写入主机条目前已校验唯一 SAN 和主机名。握手仍逐次授权并检查有效期。
+	cert := e.cert
+	now := time.Now()
+	if cert == nil || now.Before(cert.Leaf.NotBefore) || !now.Before(cert.Leaf.NotAfter) {
+		return nil, ErrUnavailable
 	}
-	return e.cert, nil
+	return cert, nil
 }
 func (m *Manager) TLSConfig() *tls.Config {
 	return &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: m.GetCertificate, NextProtos: []string{"h2", "http/1.1"}, SessionTicketsDisabled: true}
