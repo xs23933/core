@@ -43,6 +43,11 @@ func (s *Shard) store(conns map[*Conn]struct{}) {
 }
 
 func (m *Manager) Add(c *Conn) {
+	c.registryMu.Lock()
+	defer c.registryMu.Unlock()
+	if c.closed.Load() || c.registrations.get(m) != nil {
+		return
+	}
 	idx := rand.IntN(32)
 	s := m.shards[idx]
 
@@ -56,14 +61,15 @@ func (m *Manager) Add(c *Conn) {
 	s.store(next)
 	s.mu.Unlock()
 
-	c.shard = s
+	c.registrations.set(m, s)
 }
 
 func (m *Manager) Remove(c *Conn) {
-	s := c.shard
-	if s == nil {
-		return
-	}
+	c.unregister(m)
+}
+
+func (m *Manager) detach(c *Conn, value any) {
+	s := value.(*Shard)
 
 	s.mu.Lock()
 	conns := s.load()

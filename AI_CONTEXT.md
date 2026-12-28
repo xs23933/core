@@ -24,6 +24,7 @@
 | 业务/事务 | [Service](skills/core-service.md)、[模型](skills/core-model.md) |
 | 分页/条件 | [分页](skills/core-page.md) |
 | 测试 | [测试](skills/core-test.md)、[标准 HTTP 验收](example/standard/internal/app/http_test.go) |
+| WebSocket | [连接与分组](skills/core-websocket.md)。多主题使用 NewSubscriptionManager、Replace 和 Match，投递前由业务授权。 |
 | 其它能力 | [主题索引](skills/README.md) |
 
 框架内部及底层测试可显式注册路由；下游业务默认使用自动 Handler。

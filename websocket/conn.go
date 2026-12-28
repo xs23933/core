@@ -41,16 +41,17 @@ type BatchConfig struct {
 }
 
 type Conn struct {
-	conn    *websocket.Conn
-	send    chan *message
-	done    chan struct{}
-	shard   *Shard
-	meta    atomic.Value // any
-	closed  atomic.Bool
-	queueMu sync.Mutex
-	options Options
-	context context.Context
-	cancel  context.CancelFunc
+	conn          *websocket.Conn
+	send          chan *message
+	done          chan struct{}
+	registryMu    sync.Mutex
+	registrations registrations
+	meta          atomic.Value // any
+	closed        atomic.Bool
+	queueMu       sync.Mutex
+	options       Options
+	context       context.Context
+	cancel        context.CancelFunc
 
 	// 批量发送相关
 	batchMu     sync.Mutex
@@ -417,6 +418,58 @@ func GetMeta[T any](c *Conn) (T, bool) {
 	return zero, false
 }
 
+// 连接持有反向索引。先锁连接再锁管理器分片，索引锁内不调用业务或发送。
+type registration interface {
+	detach(*Conn, any)
+}
+
+// 最常见的单管理器连接直接保存反向索引，第二个管理器才分配映射。
+// 以下操作均由连接的 registryMu 保护。
+type registrations struct {
+	first registration
+	value any
+	extra map[registration]any
+}
+
+func (r *registrations) get(m registration) any {
+	if r.first == m {
+		return r.value
+	}
+	return r.extra[m]
+}
+
+func (r *registrations) set(m registration, value any) {
+	if r.first == m || r.first == nil {
+		delete(r.extra, m)
+		r.first, r.value = m, value
+		return
+	}
+	if r.extra == nil {
+		r.extra = make(map[registration]any)
+	}
+	r.extra[m] = value
+}
+
+func (r *registrations) remove(m registration) {
+	if r.first == m {
+		r.first, r.value = nil, nil
+	} else {
+		delete(r.extra, m)
+	}
+}
+
+func (c *Conn) unregister(m registration) bool {
+	c.registryMu.Lock()
+	defer c.registryMu.Unlock()
+	value := c.registrations.get(m)
+	if value == nil {
+		return false
+	}
+	m.detach(c, value)
+	c.registrations.remove(m)
+	return true
+}
+
 func (c *Conn) Close() {
 	c.queueMu.Lock()
 	if !c.closed.CompareAndSwap(false, true) {
@@ -458,8 +511,15 @@ drain:
 		}
 	}
 
-	DefaultManager.Remove(c)
-	DefaultUserManager.Remove(c)
+	c.registryMu.Lock()
+	if m := c.registrations.first; m != nil {
+		m.detach(c, c.registrations.value)
+	}
+	for m, value := range c.registrations.extra {
+		m.detach(c, value)
+	}
+	c.registrations = registrations{}
+	c.registryMu.Unlock()
 	if c.conn != nil {
 		c.conn.Close()
 	}

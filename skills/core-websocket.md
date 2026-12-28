@@ -1,6 +1,6 @@
 ---
 name: core-websocket
-description: 使用 Core Framework websocket 子包实现连接管理、按用户推送、广播、心跳和退出清理
+description: 使用 Core Framework websocket 子包实现连接管理、按用户推送、广播、多主题订阅、心跳和退出清理
 tags: [go, core-framework, websocket, realtime]
 ---
 
@@ -14,6 +14,7 @@ tags: [go, core-framework, websocket, realtime]
 - "连接管理"
 - "按用户发送消息"
 - "WebSocket 单播"
+- "主题订阅与页面切换"
 
 ## 1. 基本接入
 
@@ -56,9 +57,6 @@ app.GET("/ws", func(c core.Ctx) error {
         OnMessage(func(conn *ws.Conn, mt ws.MessageType, msg []byte) {
             // 处理客户端消息
         }).
-        OnClose(func(conn *ws.Conn) {
-            ws.DefaultUserManager.Remove(conn)
-        }).
         Handler()(c)
 })
 
@@ -81,7 +79,7 @@ if !ok {
 | `Online(userID)` | 判断用户是否在线 |
 | `Count(userID)` | 获取用户在线连接数 |
 
-`UserManager` 使用分片锁和发送快照，适合并发连接、断开和推送。`Conn.Close()` 会自动从 `DefaultUserManager` 移除连接，业务中仍建议在 `OnClose` 显式 `Remove`，保持代码语义清晰。
+`UserManager` 使用分片锁和发送快照。每个管理器内，同一连接绑定新用户会解除旧用户关系。连接关闭会自动退出实际加入的默认和自定义管理器。示例中的查询参数仅供本机演示，真实用户 ID 须取自已验证身份。
 
 ## 3. 连接上下文
 
@@ -118,15 +116,29 @@ TrySend/TrySendWithType 复制输入，仅确认入队，不能作为实际网�
 
 ## 5. 广播与分组
 
-- 广播：使用 `ws.DefaultManager.Broadcast(data)` 发送系统通知、全局消息。
-- 房间：按 `room_id` 管理连接集合，减少无效推送。
-- 单播：使用 `ws.DefaultUserManager.SendToUser(userID, data)` 按用户精确推送。
+- 全局广播沿用 DefaultManager。端点隔离用 `ws.New().WithManager(ws.NewManager())`，仅按需订阅用 `ws.New().WithManager(nil)`。显式 Add 加入其它管理器时，每个管理器独立清理。
+- 单用户多连接使用 UserManager。多对多分组按端点共享 `topics := ws.NewSubscriptionManager[K]()`，首次成功订阅自动关联连接。不要为每个主题创建管理器。
+- K 选择可比较且自身相等的整数、字符串或结构体，避免 NaN 及包含不可比较动态值的接口。必须使用构造函数。入口限制客户端提交的主题和数量，禁止把任意客户端主题当作业务权限。
+- [可运行示例](../example/websocket/subscriptions/main.go)演示公开主题、切换、暂停和按主题发送。[真实连接测试](../websocket/subscription_manager_test.go)覆盖元数据读取、按连接筛选及释放。
+
+| 接口 | 语义 |
+| --- | --- |
+| `Subscribe(c, keys...) (bool, error)` | 增量加入，重复键幂等。布尔值表示是否变化，关闭后返回 net.ErrClosed。 |
+| `Replace(c, keys...) (bool, error)` | 替换当前管理器中的集合，仅维护差集。空集合取消全部，返回语义同上。 |
+| `Unsubscribe(c, keys...) bool`、`Remove(c) bool` | 取消指定主题或当前管理器内全部主题，返回是否实际删除，不关闭连接。 |
+| `HasSubscribers(keys...) bool`、`Count(key) int` | 本机任意命中、单主题连接数。不能据此停止跨节点发布、可靠交付或权限失效。 |
+| `Match(keys...) []*Conn` | 逐主题采样并集，返回独立、无序、去重的候选快照；空参数无匹配。 |
+| `SendToTopics(data, keys...) SendResult` | 使用 TrySend 发送同一文本，Matched 为去重连接数，Queued 和 Failed 为入队结果。无匹配时三项均为零。 |
+
+同一连接的变更串行，主题分片独立。重叠进行的多主题读取可能看见变更的中间状态。操作返回后新发起的匹配反映最新关系，已取得的快照、已入队消息不会被追溯撤回。差异化投递先 Match，在锁外通过 `ws.GetMeta[T](conn)` 取业务上下文，复核当前授权并按连接生成正文。SetMeta 复用 atomic.Value，存放一致具体类型的非 nil 值，内部可变字段的同步由业务负责。关闭取消 Context 不代表清理已结束，OnClose 时各索引已释放。
+
+订阅索引没有定时器和后台任务。单键查询平均 O(1)，多键匹配按键数与命中关系数计，Replace 按原集合和新集合规模计。批量传输另用 EnableBatch 和 SendBatchWithType，同类型消息按换行连接为一帧，混合类型分开发送。MaxSize 按条数，MaxDelay 从首条开始，直接 Send 不参与。队列满时关闭，Close 释放尚未写出的消息。协议须支持上述分隔格式，业务状态合并由调用方处理。
 
 ## 6. 生成代码时避免
 
 - 不要在读循环里直接做重 CPU/IO 任务。
 - 不要在业务复制 upgrader、读写循环或用旁路连接绕过 Core Options。
-- 不要忘记 `defer manager.Remove(client)`。
+- 连接仍在线但用户退出页面时，主动 Replace 或 Remove，关闭时由框架统一清理。
 - 不要在项目里重复实现用户连接 map；优先使用 `websocket.DefaultUserManager` 或 `websocket.NewUserManager()`。
 
 ## 7. 标准消息压缩

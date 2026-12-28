@@ -66,7 +66,7 @@ skills/
 ├── core-grpc.md             # gRPC 服务端（轻量 GRPCCtx / 可信 Gateway 客户端 IP / TLS/interceptor/注册/启动/etcd 注册/共用端口约束/响应 Header/Cookie）
 ├── core-grpc-client.md      # gRPC 客户端（服务发现/明确 target/每服务 TLS/MustGrpcClient）
 ├── core-gateway.md          # etcd HTTP/gRPC 网关（实例撤换连接排空 / ExactJSONBinding / core-client-ip / 自动/手动路由、原子替换与快照复用、负载均衡、请求 metadata/响应 Header/Cookie）
-├── core-websocket.md        # WebSocket Options/累计读限/超时/可靠入队/连接清理/按用户推送
+├── core-websocket.md        # WebSocket Options/累计读限/超时/可靠入队/连接清理/按用户推送/多主题订阅与分组
 ├── core-sse.md              # SSE 服务端推送（SSEWrite/SSESend/EventHub）
 ├── core-page.md             # 分页查询（经典分页/滚动分页/条件构建）
 ├── core-utils.md            # 工具函数（Map/Array/金额安全比例运算/环形缓冲区/加密/密码/切片）

@@ -15,17 +15,12 @@ type userShard struct {
 // UserManager manages websocket connections grouped by user ID.
 type UserManager struct {
 	shards [userManagerShardCount]*userShard
-
-	connMu    sync.RWMutex
-	connUsers map[*Conn]string
 }
 
 var DefaultUserManager = NewUserManager()
 
 func NewUserManager() *UserManager {
-	m := &UserManager{
-		connUsers: make(map[*Conn]string),
-	}
+	m := &UserManager{}
 	for i := range m.shards {
 		m.shards[i] = &userShard{
 			conns: make(map[string]map[*Conn]struct{}),
@@ -39,7 +34,15 @@ func (m *UserManager) Add(userID string, c *Conn) bool {
 		return false
 	}
 
-	if oldUserID, ok := m.userIDByConn(c); ok && oldUserID != userID {
+	c.registryMu.Lock()
+	defer c.registryMu.Unlock()
+	if c.closed.Load() {
+		return false
+	}
+	if oldUserID, ok := c.registrations.get(m).(string); ok {
+		if oldUserID == userID {
+			return true
+		}
 		m.removeFromUser(oldUserID, c)
 	}
 
@@ -51,30 +54,16 @@ func (m *UserManager) Add(userID string, c *Conn) bool {
 	shard.conns[userID][c] = struct{}{}
 	shard.mu.Unlock()
 
-	m.connMu.Lock()
-	m.connUsers[c] = userID
-	m.connMu.Unlock()
-
+	c.registrations.set(m, userID)
 	return true
 }
 
 func (m *UserManager) Remove(c *Conn) bool {
-	if m == nil || c == nil {
-		return false
-	}
+	return m != nil && c != nil && c.unregister(m)
+}
 
-	m.connMu.Lock()
-	userID, ok := m.connUsers[c]
-	if ok {
-		delete(m.connUsers, c)
-	}
-	m.connMu.Unlock()
-
-	if !ok {
-		return false
-	}
-	m.removeFromUser(userID, c)
-	return true
+func (m *UserManager) detach(c *Conn, value any) {
+	m.removeFromUser(value.(string), c)
 }
 
 func (m *UserManager) SendToUser(userID string, data []byte) bool {
@@ -135,13 +124,6 @@ func (m *UserManager) Connections(userID string) []*Conn {
 		out = append(out, c)
 	}
 	return out
-}
-
-func (m *UserManager) userIDByConn(c *Conn) (string, bool) {
-	m.connMu.RLock()
-	defer m.connMu.RUnlock()
-	userID, ok := m.connUsers[c]
-	return userID, ok
 }
 
 func (m *UserManager) removeFromUser(userID string, c *Conn) {

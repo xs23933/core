@@ -810,6 +810,8 @@ go func(id string) {
 WebSocket 必须复用 `websocket.New().WithOptions(websocket.Options{...}).OnConnect(...).OnMessage(...).OnClose(...).Handler()`，不要在业务复制 upgrader 或读写循环。`OnMessage` 保持 `func(*websocket.Conn, websocket.MessageType, []byte)`。Options 支持 `Subprotocols`、`RequireSubprotocol`、`CheckOrigin`、`ReadLimit`、`ReadTimeout`、`WriteTimeout` 和 `HandshakeTimeout`。完整消息含分片受累计 ReadLimit 约束；固定协议、来源和超时需业务显式开启，零值保持原无限制默认。`TrySend([]byte) bool` 及 `TrySendWithType` 只确认入队，背压返回 false 并关闭，不能当作网络或业务 ACK。`Conn.Context()` 来自 `c.Request().Context()`，Close 时取消；Core HTTP Ctx 没有 StdContext 方法。OnClose 在读写结束后调用一次，关闭归还未发送缓冲区；回调字节异步使用必须先复制。
 
 
+多主题按端点共享 `websocket.NewSubscriptionManager[K]()`。K 必须可比较并满足自反相等。用 `Replace(conn, keys...)` 更新订阅，`HasSubscribers(keys...)` 只判断本机是否有候选。按连接授权时用 `Match(keys...)` 获取去重快照，再复核业务范围、投影和 TrySend。同一公开正文才用 SendToTopics。连接关闭自动解除实际加入的广播、用户和订阅管理器。未指定 WithManager 时仍加入 DefaultManager，`WithManager(nil)` 跳过全局广播。详见[订阅合同](skills/core-websocket.md#5-广播与分组)及[可运行示例](example/websocket/subscriptions/main.go)。
+
 Core 支持：
 
 * SSE（Server-Sent Events）

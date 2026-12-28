@@ -766,6 +766,10 @@ if err := app.Run(); err != nil { core.Erro("websocket stopped error_type=%T", e
 
 `Conn.Context()` 从升级请求派生并在 `Close()` 时取消；不要把 `core.Ctx` 放入连接或 goroutine。连接关闭会停止读写、移除默认管理器连接并释放排队缓存，读写循环退出后 `OnClose` 调用一次。配置和回调在注册 Handler 前设置。
 
+**多主题订阅**　按端点共享 `topics := websocket.NewSubscriptionManager[string]()`。用 `topics.Replace(conn, "news", "status")` 按差集更新，用 `topics.Replace(conn)` 暂停。对于共享的公开正文，可用 `topics.SendToTopics(data, "news", "status")`，同一连接只入队一次。需要按连接授权时，先用 `topics.Match(keys...)` 取得候选快照，再复核身份、选择字段并调用 TrySend。订阅不代表授权。
+
+默认端点加入 DefaultManager。`WithManager(custom)` 指定独立广播范围，`WithManager(nil)` 关闭广播登记。关闭时自动清理所有实际加入的管理器。参阅[多主题示例](example/websocket/subscriptions/main.go)、[订阅契约](skills/core-websocket.md#5-广播与分组)和[性能报告](websocket/PERFORMANCE.md)。
+
 按用户推送消息：
 
 ```go
