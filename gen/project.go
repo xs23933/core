@@ -70,14 +70,14 @@ func GenerateEnumsInDir(root string, check bool) error {
 	outputs := make(map[string][]byte)
 	owners := make(map[string]string)
 	for _, dir := range sortedKeys(groups) {
-		combined := EnumConfig{}
+		combined := Config{}
 		local := make(map[string][]byte)
 		for _, path := range groups[dir] {
 			data, err := os.ReadFile(path)
 			if err != nil {
 				return err
 			}
-			var cfg EnumConfig
+			var cfg Config
 			decoder := yaml.NewDecoder(bytes.NewReader(data))
 			decoder.KnownFields(true)
 			if err := decoder.Decode(&cfg); err != nil {
@@ -95,7 +95,8 @@ func GenerateEnumsInDir(root string, check bool) error {
 			}
 			combined.Package = cfg.Package
 			combined.Enums = append(combined.Enums, cfg.Enums...)
-			files, err := RenderEnums(cfg)
+			combined.Masks = append(combined.Masks, cfg.Masks...)
+			files, err := cfg.Render()
 			if err != nil {
 				return fmt.Errorf("%s: %w", path, err)
 			}
@@ -110,7 +111,7 @@ func GenerateEnumsInDir(root string, check bool) error {
 				outputs[target], local[name] = code, code
 			}
 		}
-		if _, err := RenderEnums(combined); err != nil {
+		if _, err := combined.Render(); err != nil {
 			return fmt.Errorf("%s: %w", dir, err)
 		}
 		if err := checkPackage(dir, combined.Package, local); err != nil {

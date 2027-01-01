@@ -49,5 +49,7 @@ go vet ./...
 ```
 
 修改 `internal/models/user_enums.yaml` 后重新生成。枚举使用 iota；已持久化的值只追加，不重排。
+同文件的 `masks` 由 corectl v3.1.84 起支持。示例 `Access` 使用固定的第 0、5 位，
+`ACCESS_READ | ACCESS_WRITE` 可组合，入口用 `Valid()` 检查未知位。
 测试与源文件放在同一包。`internal/app` 是单进程单 Core 的装配示例；多 Core 使用 Core 的
 RegHandleFactory/Prepare 按实例注入，不复用已绑定的 Handler。

@@ -62,7 +62,7 @@ func TestCreateProjectExclusiveAndComplete(t *testing.T) {
 	if err := gen.GenerateEnumsInDir(root, true); err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{"cmd/main.go", "internal/app/app.go", "internal/app/http.go", "internal/domain/user/errors.go", "internal/services/user.go", "internal/models/gen_user_status.go", "README.md", ".gitignore"} {
+	for _, path := range []string{"cmd/main.go", "internal/app/app.go", "internal/app/http.go", "internal/domain/user/errors.go", "internal/services/user.go", "internal/models/gen_user_status.go", "internal/models/gen_access.go", "README.md", ".gitignore"} {
 		if _, err := os.Stat(filepath.Join(root, path)); err != nil {
 			t.Fatal(err)
 		}

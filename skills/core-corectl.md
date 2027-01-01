@@ -5,7 +5,7 @@ description: 用 corectl 创建 HTTP/gRPC 项目、选择版本、维护模板�
 
 # corectl 项目脚手架
 
-项目结构与依赖约定见 [core-architecture.md](core-architecture.md)。枚举扫描见
+项目结构与依赖约定见 [core-architecture.md](core-architecture.md)。枚举与位掩码扫描见
 [core-gen.md](core-gen.md)。
 
 ## 创建项目

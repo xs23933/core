@@ -139,6 +139,8 @@ new 只创建新目录，生成 cmd/main.go、internal/app 装配、查询业务
 Go 默认 1.25.0，Core 模板基线 v3.1.71；可显式指定 --go-version 和 --core-version。
 初始化步骤、固定 protobuf 工具、版本边界及生成验收见 [corectl](skills/core-corectl.md)。
 枚举扫描将 *_enums.yaml/enums.yaml 就地生成到同目录，冲突在写入前报错，--check 不写文件；
+同一 YAML 可用 `masks: [{name: Access, bits: {read: 0, write: 5}}]` 生成独立的 uint64 位掩码。
+零值为空集，支持 `|`、HasAll、HasAny、With、Without 和 Valid。位号 0..63 显式指定，业务规则由应用处理。
 旧 coregen 单文件方式保留，详见 [枚举生成](skills/core-gen.md)。
 
 ## 核心概念

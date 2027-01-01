@@ -16,7 +16,7 @@ func main() {
 		pkgName    string
 	)
 
-	flag.StringVar(&configFile, "f", "enums.yaml", "enum config file (yaml)")
+	flag.StringVar(&configFile, "f", "enums.yaml", "enum and mask config file (yaml)")
 	flag.StringVar(&outputDir, "o", "", "output directory (default: current dir)")
 	flag.StringVar(&pkgName, "p", "", "package name (default: from config file or 'constants')")
 	flag.Parse()
@@ -27,7 +27,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	var cfg gen.EnumConfig
+	var cfg gen.Config
 	if err := yaml.Unmarshal(data, &cfg); err != nil {
 		fmt.Fprintf(os.Stderr, "parse config: %v\n", err)
 		os.Exit(1)
@@ -40,12 +40,7 @@ func main() {
 		cfg.Package = pkgName
 	}
 
-	if len(cfg.Enums) == 0 {
-		fmt.Fprintln(os.Stderr, "no enums defined in config")
-		os.Exit(1)
-	}
-
-	if err := gen.GenerateEnums(cfg); err != nil {
+	if err := cfg.Generate(); err != nil {
 		fmt.Fprintf(os.Stderr, "generate: %v\n", err)
 		os.Exit(1)
 	}

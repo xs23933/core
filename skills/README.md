@@ -31,7 +31,7 @@ skills/
 ├── core-test.md             # 测试编写
 ├── core-ctx.md              # Ctx 上下文使用规范（避坑指南/场景模板）
 ├── core-refactor.md         # 代码重构指南
-├── core-gen.md              # Enum 代码生成器（目录扫描/--check/单文件兼容）
+├── core-gen.md              # 枚举与位掩码生成器（目录扫描/--check/单文件兼容）
 └── core-corectl.md          # 项目脚手架工具（标准装配、模板与真实生成验收）
 
 ```

@@ -203,14 +203,19 @@ func Parse{{.Name}}(in any) any {
 
 // RenderEnums validates and formats a batch without touching the filesystem.
 func RenderEnums(cfg EnumConfig) (map[string][]byte, error) {
+	return (Config{EnumConfig: cfg}).Render()
+}
+
+// Render validates and formats enums and masks together.
+func (cfg Config) Render() (map[string][]byte, error) {
 	if cfg.Package == "" {
 		cfg.Package = "constants"
 	}
 	if !token.IsIdentifier(cfg.Package) || cfg.Package == "_" {
 		return nil, fmt.Errorf("invalid package %q", cfg.Package)
 	}
-	if len(cfg.Enums) == 0 {
-		return nil, fmt.Errorf("no enums defined")
+	if len(cfg.Enums) == 0 && len(cfg.Masks) == 0 {
+		return nil, fmt.Errorf("no enums or masks defined")
 	}
 	// An unknown target rejects every recognized GOOS/GOARCH filename suffix.
 	portable := build.Context{GOOS: "coreenum", GOARCH: "coreenum", OpenFile: func(string) (io.ReadCloser, error) { return io.NopCloser(strings.NewReader("package fixture\n")), nil }}
@@ -220,15 +225,49 @@ func RenderEnums(cfg EnumConfig) (map[string][]byte, error) {
 		"nameToConst": func(v string) string { return strings.ToUpper(SnakeCase(v)) },
 		"valToConst":  func(v string) string { return strings.ToUpper(ToFixed(v)) },
 		"quote":       strconv.Quote,
+		"upper":       strings.ToUpper,
 	}).Parse(enumTemplate)
 	if err != nil {
 		return nil, err
 	}
-	for _, enum := range cfg.Enums {
-		runes := []rune(enum.Name)
-		if !token.IsIdentifier(enum.Name) || len(runes) == 0 || !unicode.IsUpper(runes[0]) {
-			return nil, fmt.Errorf("invalid exported enum name %q", enum.Name)
+	maskTmpl, err := tmpl.New("mask").Parse(maskTemplate)
+	if err != nil {
+		return nil, err
+	}
+	render := func(typeName string, symbols []string, tmpl *template.Template, data any) error {
+		runes := []rune(typeName)
+		if !token.IsIdentifier(typeName) || len(runes) == 0 || !unicode.IsUpper(runes[0]) {
+			return fmt.Errorf("invalid exported type name %q", typeName)
 		}
+		for _, name := range symbols {
+			if names[name] {
+				return fmt.Errorf("duplicate generated identifier %s", name)
+			}
+			names[name] = true
+		}
+		filename := "gen_" + strings.ToLower(SnakeCase(typeName)) + ".go"
+		matches, err := portable.MatchFile(".", filename)
+		if err != nil {
+			return err
+		}
+		if !matches || strings.HasSuffix(filename, "_test.go") {
+			return fmt.Errorf("%s: output %s would be restricted by Go filename rules; use an Enum suffix on the type name", typeName, filename)
+		}
+		if _, exists := files[filename]; exists {
+			return fmt.Errorf("duplicate output %s", filename)
+		}
+		var buf bytes.Buffer
+		if err := tmpl.Execute(&buf, data); err != nil {
+			return fmt.Errorf("render %s: %w", typeName, err)
+		}
+		code, err := format.Source(buf.Bytes())
+		if err != nil {
+			return fmt.Errorf("format %s: %w", typeName, err)
+		}
+		files[filename] = code
+		return nil
+	}
+	for _, enum := range cfg.Enums {
 		if len(enum.Values) == 0 || len(enum.Values) > 256 || enum.Values[0] != "none" {
 			return nil, fmt.Errorf("%s: expected 1..256 values starting with none", enum.Name)
 		}
@@ -249,43 +288,38 @@ func RenderEnums(cfg EnumConfig) (map[string][]byte, error) {
 			}
 			symbols = append(symbols, symbol)
 		}
-		for _, name := range symbols {
-			if names[name] {
-				return nil, fmt.Errorf("duplicate generated identifier %s", name)
-			}
-			names[name] = true
-		}
-		filename := "gen_" + strings.ToLower(SnakeCase(enum.Name)) + ".go"
-		matches, err := portable.MatchFile(".", filename)
-		if err != nil {
-			return nil, err
-		}
-		if !matches || strings.HasSuffix(filename, "_test.go") {
-			return nil, fmt.Errorf("%s: output %s would be restricted by Go filename rules; use an Enum suffix on the type name", enum.Name, filename)
-		}
-		if _, exists := files[filename]; exists {
-			return nil, fmt.Errorf("duplicate output %s", filename)
-		}
-		var buf bytes.Buffer
 		data := struct {
 			EnumConfig
 			Enum
-		}{cfg, enum}
-		if err := tmpl.Execute(&buf, data); err != nil {
-			return nil, fmt.Errorf("render %s: %w", enum.Name, err)
+		}{cfg.EnumConfig, enum}
+		if err := render(enum.Name, symbols, tmpl, data); err != nil {
+			return nil, err
 		}
-		code, err := format.Source(buf.Bytes())
+	}
+	for _, mask := range cfg.Masks {
+		symbols, err := mask.symbols()
 		if err != nil {
-			return nil, fmt.Errorf("format %s: %w", enum.Name, err)
+			return nil, err
 		}
-		files[filename] = code
+		data := struct {
+			Package string
+			Mask
+		}{cfg.Package, mask}
+		if err := render(mask.Name, symbols, maskTmpl, data); err != nil {
+			return nil, err
+		}
 	}
 	return files, nil
 }
 
 // GenerateEnums retains the explicit single-config output convention.
 func GenerateEnums(cfg EnumConfig) error {
-	files, err := RenderEnums(cfg)
+	return (Config{EnumConfig: cfg}).Generate()
+}
+
+// Generate writes one validated configuration to its output directory.
+func (cfg Config) Generate() error {
+	files, err := cfg.Render()
 	if err != nil {
 		return err
 	}

@@ -26,6 +26,7 @@
 | 分页/条件 | [分页](skills/core-page.md) |
 | 测试 | [测试](skills/core-test.md)、[标准 HTTP 验收](example/standard/internal/app/http_test.go) |
 | WebSocket | [连接与分组](skills/core-websocket.md)。多主题使用 NewSubscriptionManager、Replace 和 Match，投递前由业务授权。 |
+| 枚举与位掩码 | [core-gen](skills/core-gen.md) 使用 `corectl gen enums --check` 检查，`masks` 显式分配 0..63 位。 |
 | 其它能力 | [主题索引](skills/README.md) |
 
 框架内部及底层测试可显式注册路由；下游业务默认使用自动 Handler。

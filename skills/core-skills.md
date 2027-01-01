@@ -79,7 +79,7 @@ skills/
 ├── core-ctx.md              # Ctx 上下文使用规范（避坑指南/场景模板）
 ├── core-test.md             # 测试编写（Handler/路由/中间件/Ctx 模拟）
 ├── core-corectl.md         # 项目脚手架、版本与生成验收
-├── core-gen.md             # 枚举目录扫描、--check、单文件生成
+├── core-gen.md             # 枚举与位掩码目录扫描、--check、单文件生成
 └── core-refactor.md         # 代码重构指南（文件拆分/迁移/性能优化）
 ```
 

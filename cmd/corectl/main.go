@@ -20,7 +20,7 @@ func main() {
 }
 
 func newRootCommand() *cobra.Command {
-	root := &cobra.Command{Use: "corectl", Short: "Core project and enum generator", SilenceUsage: true, SilenceErrors: true}
+	root := &cobra.Command{Use: "corectl", Short: "Core project, enum and mask generator", SilenceUsage: true, SilenceErrors: true}
 	cfg := ProjectConfig{GoVersion: "1.25.0", CoreVersion: coreVersion, ProjectType: "http", OutputDir: "."}
 	create := &cobra.Command{
 		Use: "new [project-name]", Args: cobra.ExactArgs(1), Short: "Create a project with cmd → internal/app assembly",
@@ -45,7 +45,7 @@ func newRootCommand() *cobra.Command {
 	generate := &cobra.Command{Use: "gen", Short: "Generate source files"}
 	check := false
 	enums := &cobra.Command{
-		Use: "enums [directory]", Args: cobra.MaximumNArgs(1), Short: "Generate enums beside *_enums.yaml and enums.yaml",
+		Use: "enums [directory]", Args: cobra.MaximumNArgs(1), Short: "Generate enums and masks beside *_enums.yaml and enums.yaml",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			dir := "."
 			if len(args) == 1 {
@@ -54,7 +54,7 @@ func newRootCommand() *cobra.Command {
 			if err := gen.GenerateEnumsInDir(dir, check); err != nil {
 				return err
 			}
-			fmt.Fprintln(cmd.OutOrStdout(), "Enum files are up to date.")
+			fmt.Fprintln(cmd.OutOrStdout(), "Enum and mask files are up to date.")
 			return nil
 		},
 	}

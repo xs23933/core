@@ -996,6 +996,8 @@ HTTP 非成功状态应显式设置 c.Status，再 ToJSON；ToJSON(error) 本身
 Service 返回纯业务错误，由 HTTP/gRPC 分别映射；不直接把数据库错误消息暴露客户端。
 
 枚举使用 `corectl gen enums [目录]` 查找 *_enums.yaml/enums.yaml，就地输出，--check 只读验证。
+同一 YAML 可用 `masks: [{name: Access, bits: {read: 0, write: 5}}]` 生成独立的 uint64 位掩码。
+零值为空集，支持 `|`、HasAll、HasAny、With、Without 和 Valid。位号 0..63 显式指定，业务规则由应用处理。
 必须检查包名、输出所有权和批次冲突，旧 coregen 没有 enum 子命令。详见
 [corectl](skills/core-corectl.md)、[枚举生成](skills/core-gen.md)。
 

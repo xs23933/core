@@ -1,9 +1,9 @@
 ---
 name: core-gen
-description: 枚举 YAML、corectl 目录扫描与检查、coregen 单文件生成、类型与持久化兼容性
+description: 枚举与位掩码 YAML、corectl 目录扫描与检查、coregen 单文件生成、类型与持久化兼容性
 ---
 
-# 类型枚举生成
+# 枚举与位掩码生成
 
 ## 项目目录扫描
 
@@ -49,8 +49,43 @@ GOOS/GOARCH 与 build constraints 选择，忽略测试文件、点/下划线文
 不自动清理孤立目录，不提供跨所有文件的事务或并发编辑保证；生成期间不要同时修改配置或输出。
 每个变化文件用临时文件替换，磁盘故障仍可能留下已完成的部分更新，修复后重新运行。
 
-生成类型含 Core/GORM 与 JSON 支持，放在 models 或其子包；不要放入约定无框架依赖的 domain。
+普通枚举生成类型含 Core/GORM 与 JSON 支持，放在 models 或其子包；不要放入约定无框架依赖的 domain。
 产物提交版本控制，不手改，生成命令不绑定应用启动。CI 用 --check 防止 YAML 与 Go 不一致。
+
+## 位掩码
+
+从 v3.1.84 起，原文件可单独定义 `masks`，也可与 `enums` 并列。
+[标准样例](../example/standard/internal/models/user_enums.yaml) 与脚手架共用以下声明方式。
+
+```yaml
+package: models
+masks:
+  - name: Access
+    bits: {read: 0, write: 5}
+```
+
+`bits` 至少一项，键使用 Go 标识符（不含单独的 `_`），按大写生成常量后不能重名。
+值为互不重复的整数位号 0..63。第 5 位的值是 32。重排不改变值，持久化后勿改号或复用旧位。
+类型名、文件、跨配置符号和手写文件保护沿用目录扫描规则。
+
+同包用法见 [生成文件](../example/standard/internal/models/gen_access.go)。
+
+```go
+var access Access
+both := ACCESS_READ | ACCESS_WRITE
+access = access.With(both)
+all := access.HasAll(both)          // true
+access = access.Without(ACCESS_WRITE)
+anyMatch := access.HasAny(both)     // true
+valid := Access(2).Valid()          // false，第 1 位未声明
+```
+
+生成类型基于 uint64，无运行时依赖。零值为空集且合法，HasAll(0) 为真，HasAny(0) 为假。
+With 和 Without 返回新值。入口对外部掩码调用 Valid 检查未知位，授权、互斥和组合限制由应用决定。
+不生成普通枚举的字符串映射、JSON 或数据库适配器。
+
+Go 调用使用 `cfg := gen.Config{EnumConfig: gen.EnumConfig{Package: "models"}, Masks: []gen.Mask{{Name: "Access", Bits: gen.Bits{"read": 0, "write": 5}}}}`，
+`cfg.Render()` 返回文件映射和错误，`cfg.Generate()` 写文件并返回错误。
 
 ## 保留 coregen 单文件方式
 
@@ -82,7 +117,7 @@ RenderEnums 返回格式化后的文件内容，不写文件。GenerateEnumsInDi
 
 ## 生成合同与验收
 
-类型为 uint8，包含 iota 常量、Mapping、FromString、String/Int、JSON、SQL Scan/Value、
+普通枚举类型为 uint8，包含 iota 常量、Mapping、FromString、String/Int、JSON、SQL Scan/Value、
 GORM 类型和 Parse 辅助函数。默认 JSON 解析不区分大小写，sensitive: true 保留大小写。
 首项 none 对应 0；已经持久化的值只追加，不能重排或插入，否则旧数据含义改变。
 

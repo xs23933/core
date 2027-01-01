@@ -32,6 +32,8 @@ go test ./example/standard/... -count=1
 HTTP 标准 context 为 c.Ctx()。DAO 接收数据库实例，每次操作 WithContext(ctx)，
 Service 输出 UserResult，HTTP 负责状态与 JSON；数据库结构不直接返回客户端。
 UserStatus 带 GORM 支持，YAML 与产物放 models；持久化 iota 值只追加，不重排。
+同文件的 `masks` 由 corectl v3.1.84 起支持。示例 `Access` 使用固定的第 0、5 位，
+`ACCESS_READ | ACCESS_WRITE` 可组合，入口用 `Valid()` 检查未知位。
 
 app 的装配示例面向单进程单 Core。多实例使用 RegHandleFactory/Prepare 按当前实例注入。
 完整目录、迁移与生命周期约定见 [项目架构](../../skills/core-architecture.md)。

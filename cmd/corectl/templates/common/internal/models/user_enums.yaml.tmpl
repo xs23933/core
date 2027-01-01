@@ -2,3 +2,6 @@ package: models
 enums:
   - name: UserStatus
     values: [none, active, disabled]
+masks:
+  - name: Access
+    bits: {read: 0, write: 5}
